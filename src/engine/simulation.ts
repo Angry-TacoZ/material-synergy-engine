@@ -614,6 +614,7 @@ export class Simulation {
       const failures = stressFailures(body.cells, this.width, supports, unitMass, failure, GRAVITY, localStrength);
       for (const i of failures) {
         const temp = this.temperature[i], fuel = this.fuel[i], burning = this.burning[i];
+        const exposure = this.ignitionExposure[i];
         const output = this.materialId(failure.output);
         this.change(i, output);
         this.temperature[i] = temp;
@@ -621,6 +622,7 @@ export class Simulation {
         if (curve && material.combustion && debris) {
           this.fuel[i] = fuel / fullFuel * debris.fuelLoad;
           this.burning[i] = burning;
+          this.ignitionExposure[i] = exposure;
         }
         this.count(failure.counter);
       }

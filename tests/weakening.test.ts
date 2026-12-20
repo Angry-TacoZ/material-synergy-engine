@@ -47,6 +47,16 @@ test('cooling reverses heat loss, but depleted wood stays weaker and debris reta
   assert.equal(s.fuel[37], .25);
 });
 
+test('splinters retain accumulated ignition exposure across fracture', () => {
+  const s = post();
+  s.temperature[37] = 400;
+  s['ignitionExposure'][37] = 50;
+  s.step();
+  assert.equal(s.getCell(37), M.Splinters);
+  assert.equal(s['ignitionExposure'][37], 51);
+  assert.equal(s.burning[37], 0);
+});
+
 test('burning splinters continue combustion across fracture', () => {
   const s = post();
   s.temperature[37] = 650;
