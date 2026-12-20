@@ -18,27 +18,40 @@ test('lava ignites wood, and the fire spreads through fuel', () => {
   for (let i = 0; i < 400; i++) s.step(); assert.ok(s.reactions.ignition >= 2);
   assert.equal(s.counts().Wood, 2);
 });
-test('water cools lava into stone and steam', () => {
-  const s = new Simulation(20, 20); s.set(10, 19, M.Lava); s.set(11, 19, M.Water); s.step();
-  assert.equal(s.cells[19 * 20 + 10], M.Stone); assert.equal(s.counts().Steam, 1); assert.equal(s.reactions.cooling, 1);
+test('lava transfers heat before water boils and eventually solidifies', () => {
+  const s = new Simulation(2, 1); s.set(0, 0, M.Lava); s.set(1, 0, M.Water);
+  s.step();
+  assert.equal(s.getCell(0), M.Lava); assert.equal(s.getCell(1), M.Water);
+  for (let t = 1; t < 3; t++) s.step();
+  assert.ok(s.temperature[0] < 1200 && s.temperature[1] > 0);
+  for (let t = 3; t < 800; t++) s.step();
+  assert.equal(s.reactions.boiling, 1);
+  assert.equal(s.getCell(0), M.Stone); assert.equal(s.reactions.cooling, 1);
 });
-test('heat melts ice and fuses sand', () => {
-  const s = new Simulation(20, 20); s.set(10, 19, M.Lava); s.set(9, 19, M.Ice); s.set(11, 19, M.Sand); s.step();
-  assert.equal(s.reactions.melting, 1); assert.equal(s.reactions.glass, 1); assert.equal(s.cells[19 * 20 + 11], M.Glass);
+test('heat melts ice and fuses sand only after energy transfer', () => {
+  const s = new Simulation(5, 5); s.fill(M.Lava);
+  s.set(1, 1, M.Ice); s.set(2, 1, M.Sand);
+  s.step();
+  assert.equal(s.reactions.melting, 0); assert.equal(s.reactions.glass, 0);
+  for (let t = 1; t < 120; t++) s.step();
+  assert.equal(s.reactions.melting, 1); assert.equal(s.reactions.glass, 1); assert.equal(s.counts().Glass, 1);
 });
 test('salt dissolves into water', () => {
   const s = new Simulation(20, 20); s.set(10, 19, M.Salt); s.set(11, 19, M.Water); s.step();
   assert.equal(s.counts().Saltwater, 1); assert.equal(s.counts().Salt, undefined);
 });
-test('water extinguishes fire and oil ignites', () => {
+test('fire contact cannot instantly boil water and sustained heat ignites oil', () => {
   const s = new Simulation(20, 20); s.set(10, 19, M.Fire); s.set(11, 19, M.Water); s.step();
-  assert.equal(s.counts().Fire, undefined); assert.equal(s.counts().Steam, 1);
+  assert.equal(s.counts().Water, 1); assert.equal(s.reactions.boiling, 0);
   s.clear(); s.set(10, 19, M.Lava); s.set(11, 19, M.Oil); s.step(); assert.equal(s.reactions.ignition, 0);
   for (let i = 0; i < 180; i++) s.step(); assert.ok(s.reactions.ignition > 0);
 });
 test('water settles below oil, and trapped steam condenses', () => {
   const s = new Simulation(5, 5); s.set(2, 3, M.Water); s.set(2, 4, M.Oil); s.step(); assert.equal(s.cells[4 * 5 + 2], M.Water);
-  s.clear(); s.fill(M.Stone); s.set(2, 2, M.Steam); s.life[2 * 5 + 2] = 1; s.step(); assert.equal(s.cells[2 * 5 + 2], M.Water);
+  s.clear(); s.fill(M.Stone); s.set(2, 2, M.Steam); s.step();
+  assert.equal(s.getCell(12), M.Steam);
+  for (let t = 1; t < 150; t++) s.step();
+  assert.equal(s.getCell(12), M.Water); assert.equal(s.reactions.condensation, 1);
 });
 
 test('steam rises and disperses without disappearing inside the workspace', () => {

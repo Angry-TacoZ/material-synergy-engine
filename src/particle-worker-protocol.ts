@@ -8,6 +8,7 @@ export type ParticleInspection = {
   body: BodyInfo | null;
   temperature: number;
   strength: number | null;
+  phase: { target: string; fraction: number } | null;
   material: number;
 };
 

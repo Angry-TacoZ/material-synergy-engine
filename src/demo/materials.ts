@@ -37,7 +37,7 @@ export const materials = [
     "formula": "SiO₂",
     "description": "Loose grains fall and form piles. Intense heat fuses sand into glass.",
     "reactions": [
-      "Lava + sand → glass"
+      "Sustained high heat → glass"
     ],
     "key": "sand",
     "thermal": {
@@ -55,15 +55,16 @@ export const materials = [
     "group": "Liquids",
     "state": "Liquid",
     "formula": "H₂O",
-    "description": "Flows into open space, extinguishes fire, and evaporates against lava.",
+    "description": "Warm water rises. At 212 °F, added heat powers boiling. Removing heat at 32 °F freezes water.",
     "reactions": [
-      "Water + lava → stone + steam",
-      "Water + fire → steam",
+      "Boiling → steam",
+      "Freezing → ice",
       "Water dissolves salt"
     ],
     "key": "water",
     "thermal": {
       "initialTemperature": 0,
+      expansion: .0004,
       "capacity": 4,
       "conductivity": 0.12,
       "airTransfer": 0.16,
@@ -130,19 +131,19 @@ export const materials = [
     "group": "Liquids",
     "state": "Liquid",
     "formula": "Molten rock",
-    "description": "Hot molten rock flows slowly. It ignites fuel and cools when it meets water.",
+    "description": "Molten rock gives up heat to its surroundings and solidifies as it cools.",
     "reactions": [
       "Lava gradually heats and ignites wood",
-      "Lava + water → stone + steam",
-      "Lava + sand → glass"
+      "Cooling → stone",
+      "Sustained high heat → glass"
     ],
     "key": "lava",
     "thermal": {
       "initialTemperature": 1200,
-      "capacity": 1,
+      "capacity": 16,
       "conductivity": 0.12,
-      "airTransfer": 0.16,
-      "source": true
+      "airTransfer": 0.045,
+      radiates: true
     },
     "motion": {
       "stepEvery": 3
@@ -155,10 +156,10 @@ export const materials = [
     "group": "Energy",
     "state": "Gas",
     "formula": "Combustion",
-    "description": "Short-lived hot gas rises and flickers. Burning fuel replenishes flames; flames leave no ash. Water extinguishes it.",
+    "description": "Short-lived hot gas rises and flickers. Burning fuel replenishes flames; flames leave no ash. Water cools it.",
     "reactions": [
       "Fire heats nearby fuel",
-      "Fire + ice → water"
+      "Heat melts ice"
     ],
     "key": "fire",
     "thermal": {
@@ -166,7 +167,7 @@ export const materials = [
       "capacity": 1,
       "conductivity": 0.12,
       "airTransfer": 0.16,
-      "source": true
+      radiates: true
     },
     "lifetime": { "min": 28, "range": 28, "output": "empty" },
     "motion": { "pauseChance": .3, "diagonalFirstChance": .65 }
@@ -186,6 +187,7 @@ export const materials = [
     "key": "oil",
     "thermal": {
       "initialTemperature": 0,
+      expansion: .0004,
       "capacity": 1,
       "conductivity": 0.12,
       "airTransfer": 0.16,
@@ -205,7 +207,7 @@ export const materials = [
     "formula": "H₂O",
     "description": "Connected ice moves as one piece and floats mostly submerged in water. Heat melts individual cells, freeing disconnected chunks.",
     "reactions": [
-      "Ice + fire / lava → water",
+      "Melting → water",
       "Acid erodes ice cell by cell"
     ],
     "key": "ice",
@@ -214,13 +216,7 @@ export const materials = [
       "capacity": 2,
       "conductivity": 0.12,
       "airTransfer": 0.16,
-      "source": false,
-      "phaseChange": {
-        "point": 0,
-        "heat": 40,
-        "output": "water",
-        "counter": "melting"
-      }
+      "source": false
     }
   },
   {
@@ -241,11 +237,6 @@ export const materials = [
       "conductivity": 0.12,
       "airTransfer": 0.16,
       "source": false
-    },
-    "lifetime": {
-      "min": 520,
-      "range": 300,
-      "output": "water"
     },
     "motion": {
       "pauseChance": 0.25,
@@ -304,13 +295,14 @@ export const materials = [
     "group": "Liquids",
     "state": "Liquid",
     "formula": "NaCl + H₂O",
-    "description": "Flows like water. Heating it with lava releases steam and leaves salt.",
+    "description": "Dense brine sinks below fresh water. Boiling separates salt where space permits.",
     "reactions": [
-      "Saltwater + lava → salt + steam"
+      "Boiling → steam + salt"
     ],
     "key": "saltwater",
     "thermal": {
       "initialTemperature": 0,
+      expansion: .0004,
       "capacity": 4,
       "conductivity": 0.12,
       "airTransfer": 0.16,
@@ -326,7 +318,7 @@ export const materials = [
     "formula": "SiO₂",
     "description": "Connected glass moves as one piece and sinks in water. Fast impacts against stone, concrete, or glass shatter it into loose shards. Gentle landings leave it intact.",
     "reactions": [
-      "Sand + lava → glass",
+      "Heated sand → glass",
       "Glass + hard impact → shards"
     ],
     "key": "glass",
@@ -510,11 +502,15 @@ export const M = { Empty: 0, Sand: 1, Water: 2, Wood: 3, Stone: 4, Lava: 5, Fire
 const contactRules: ReactionRule[] = [
   { inputs: { self: ['acid'], neighbor: ['wood','stone','concrete','grass'] }, outputs: [{ target: 'neighbor', material: 'empty' }, { target: 'self', material: 'empty' }], counter: 'erosion', stop: true },
   { inputs: { self: ['acid'], neighbor: ['ice'] }, outputs: [{ target: 'neighbor', material: 'water' }, { target: 'self', material: 'empty' }], counter: 'erosion', stop: true },
-  { inputs: { self: ['lava','fire'], neighbor: ['ice'] }, outputs: [{ target: 'neighbor', material: 'water' }], counter: 'melting' },
-  { inputs: { self: ['lava'], neighbor: ['water'] }, outputs: [{ target: 'self', material: 'stone' }, { target: 'neighbor', material: 'steam' }], counter: 'cooling', stop: true },
-  { inputs: { self: ['lava'], neighbor: ['saltwater'] }, outputs: [{ target: 'self', material: 'stone' }, { target: 'neighbor', material: 'steam' }, { target: 'empty-neighbor', material: 'salt' }], counter: 'cooling', stop: true },
-  { inputs: { self: ['lava'], neighbor: ['sand'] }, outputs: [{ target: 'neighbor', material: 'glass' }], counter: 'glass' },
-  { inputs: { self: ['fire'], neighbor: ['water','saltwater'] }, outputs: [{ target: 'self', material: 'smoke' }, { target: 'neighbor', material: 'steam' }], stop: true },
   { inputs: { self: ['salt'], neighbor: ['water'] }, outputs: [{ target: 'self', material: 'empty' }, { target: 'neighbor', material: 'saltwater' }], counter: 'dissolving', stop: true },
 ];
-export const labConfig: WorldConfig = { materials, reactions: contactRules, counters: ['ignition','cooling','melting','glass','dissolving','erosion','fracture','shattering'] };
+export const labConfig: WorldConfig = {
+  materials, reactions: contactRules,
+  phases: [
+    { cold: 'ice', hot: 'water', point: 0, latentHeat: 40, heatingCounter: 'melting', coolingCounter: 'freezing' },
+    { cold: 'water', hot: 'steam', point: 100, latentHeat: 600, heatingCounter: 'boiling', coolingCounter: 'condensation' },
+    { cold: 'saltwater', hot: 'steam', point: 105, latentHeat: 600, heatingCounter: 'boiling', irreversible: true, residue: 'salt' },
+    { cold: 'stone', hot: 'lava', point: 800, latentHeat: 1000, heatingCounter: 'remelting', coolingCounter: 'cooling' },
+    { cold: 'sand', hot: 'glass', point: 900, latentHeat: 150, heatingCounter: 'glass', irreversible: true },
+  ],
+  counters: ['ignition','cooling','melting','glass','dissolving','erosion','fracture','shattering'] };
