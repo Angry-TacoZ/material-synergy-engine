@@ -1,6 +1,10 @@
 export type State = 'Empty' | 'Solid' | 'Liquid' | 'Gas' | 'Powder';
 export type Transition = { output: string; counter?: string };
-export type StressFailure = Transition & { compression: number; bending: number; interval: number; minCells: number; sectionRadius: number; limit: number; fraction: number };
+export type Weakening = {
+  startTemperature: number; endTemperature: number;
+  hotStrength: number; depletedStrength?: number;
+};
+export type StressFailure = Transition & { compression: number; bending: number; interval: number; minCells: number; sectionRadius: number; limit: number; fraction: number; weakening?: Weakening };
 /** Authored 60 Hz game units. Emission probabilities apply at the 20 Hz thermal cadence. */
 export type Combustion = {
   ignitionPoint: number; exposureTicks: number; extinctionPoint: number;
@@ -63,6 +67,18 @@ export function compileConfig(input: WorldConfig) {
     if (m.motion?.stepEvery !== undefined && (!Number.isInteger(m.motion.stepEvery) || m.motion.stepEvery < 1)) throw new Error('Invalid motion interval');
     if (m.failure?.impact) finite(m.failure.impact.minRelativeSpeed, 'impact threshold');
     const stress = m.failure?.stress;
+    const weakening = stress?.weakening;
+    if (weakening !== undefined) {
+      if (!weakening || m.state !== 'Solid') throw new Error('Weakening requires a solid');
+      finite(weakening.startTemperature, 'weakening start', -Infinity);
+      finite(weakening.endTemperature, 'weakening end', -Infinity);
+      if (weakening.endTemperature <= weakening.startTemperature) throw new Error('Invalid weakening range');
+      if (weakening.depletedStrength !== undefined && !burn) throw new Error('Fuel weakening requires combustion');
+      for (const fraction of [weakening.hotStrength, weakening.depletedStrength === undefined ? 1 : weakening.depletedStrength]) {
+        finite(fraction, 'strength fraction', Number.MIN_VALUE);
+        if (fraction > 1) throw new Error('Invalid strength fraction');
+      }
+    }
     if (stress) { for (const v of [stress.compression, stress.bending, stress.fraction]) finite(v, 'strength', Number.MIN_VALUE); for (const v of [stress.interval, stress.minCells, stress.sectionRadius, stress.limit]) if (!Number.isInteger(v) || v < 1) throw new Error('Invalid stress limits'); }
   }
   const materialId = (key: string) => { const id = ids.get(key); if (id === undefined) throw new Error(`Unknown material: ${key}`); return id; };

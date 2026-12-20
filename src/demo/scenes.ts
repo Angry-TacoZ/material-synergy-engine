@@ -20,6 +20,17 @@ export function loadScene(sim: Simulation, preset: string) {
       return;
     }
     if (preset === 'tip') { rect(20, 140, 200, 4, M.Concrete); rect(95, 100, 10, 40, M.Concrete); rect(95, 88, 50, 12, M.Wood); rect(40, 134, 20, 6, M.Grass); return; }
+    if (preset === 'timber') {
+      rect(0, 136, 240, 8, M.Stone);
+      for (const x of [60, 180]) {
+        rect(x - 30, 64, 60, 12, M.Stone);
+        rect(x - 1, 76, 2, 60, M.Wood);
+        for (const side of [-18, 16]) rect(x + side, 121, 2, 15, M.Stone);
+      }
+      rect(164, 124, 15, 12, M.Lava);
+      rect(181, 124, 15, 12, M.Lava);
+      return;
+    }
     if (preset === 'stress') { rect(20, 140, 200, 4, M.Stone); rect(118, 90, 2, 50, M.Concrete); rect(85, 78, 70, 12, M.Concrete); return; }
     if (preset === 'shatter') { rect(20, 140, 200, 4, M.Concrete); rect(45, 50, 18, 18, M.Glass); rect(145, 125, 40, 15, M.Glass); rect(150, 50, 18, 18, M.Glass); return; }
     if (preset === 'fir' || preset === 'burn-tree') {

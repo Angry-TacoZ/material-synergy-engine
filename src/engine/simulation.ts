@@ -1,6 +1,6 @@
 import { ThermalField, THERMAL_INTERVAL } from './thermal';
-import { stressFailures } from './fracture';
-import { compileConfig, type WorldConfig } from './config';
+import { stressFailures, strengthFraction } from './fracture';
+import { compileConfig, type Weakening, type WorldConfig } from './config';
 const GRAVITY = .06; // Cells per simulation tick squared, identical for all masses.
 const MAX_SPEED = 1.5;
 type SolidBody = {
@@ -471,6 +471,17 @@ export class Simulation {
     this.groupSolids(); return this.describeBody(this.solidGroups[this.owners[i] - 1]);
   }
   bodySummaries(limit = 8) { this.groupSolids(); return this.solidGroups.slice(0, limit).map(body => this.describeBody(body)); }
+  /** Fraction of original compression and bending capacity, or null without a stress model. */
+  strengthAt(x: number, y: number) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
+    const i = y * this.width + x, material = this.materials[this.#cells[i]];
+    const stress = material.failure?.stress;
+    if (!stress) return null;
+    return stress.weakening ? this.cellStrength(i, stress.weakening, Math.fround(material.combustion?.fuelLoad ?? 1)) : 1;
+  }
+  private cellStrength(i: number, curve: Weakening, fullFuel: number) {
+    return strengthFraction(curve, this.temperature[i], Math.min(1, this.fuel[i] / fullFuel));
+  }
   temperatureAt(x: number, y: number) {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return 0;
     const i = y * this.width + x;
@@ -589,10 +600,32 @@ export class Simulation {
         return n >= this.#cells.length || (this.owners[n] && this.owners[n] !== id + 1) || (n < this.#cells.length && this.materials[this.#cells[n]].state === 'Powder');
       });
       const key = `${body.load}:${body.angle}:${body.cells[0]}:${supports.join(',')}`;
-      if (key === body.stressKey) continue;
-      body.stressKey = key;
-      const failures = stressFailures(body.cells, this.width, supports, material.density, body.load / body.mass, failure, GRAVITY);
-      for (const i of failures) { const temp = this.temperature[i]; this.change(i, this.materialId(failure.output)); this.temperature[i] = temp; this.count(failure.counter); }
+      const curve = failure.weakening;
+      const fullFuel = Math.fround(material.combustion?.fuelLoad ?? 1);
+      // A fixed load can fail as a single cell heats up. Only cache the unweakened state.
+      const weakened = curve && body.cells.some(i => this.temperature[i] > curve.startTemperature ||
+        (curve.depletedStrength !== undefined && this.fuel[i] < fullFuel));
+      if (!weakened && key === body.stressKey) continue;
+      body.stressKey = weakened ? undefined : key;
+      const localStrength = weakened ? (i: number) =>
+        this.cellStrength(i, curve, fullFuel) : undefined;
+      // Spread the current load (including cargo) across the remaining section.
+      const unitMass = curve ? body.load / body.cells.length : material.density / 1000 * (body.load / body.mass);
+      const failures = stressFailures(body.cells, this.width, supports, unitMass, failure, GRAVITY, localStrength);
+      for (const i of failures) {
+        const temp = this.temperature[i], fuel = this.fuel[i], burning = this.burning[i];
+        const exposure = this.ignitionExposure[i];
+        const output = this.materialId(failure.output);
+        this.change(i, output);
+        this.temperature[i] = temp;
+        const debris = this.materials[output].combustion;
+        if (curve && material.combustion && debris) {
+          this.fuel[i] = fuel / fullFuel * debris.fuelLoad;
+          this.burning[i] = burning;
+          this.ignitionExposure[i] = exposure;
+        }
+        this.count(failure.counter);
+      }
     }
   }
   step() {

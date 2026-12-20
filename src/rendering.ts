@@ -98,6 +98,7 @@ export class MaterialRenderer {
         [40 + fine * 29 + grain * 8, 132 + broad * 66 + grain * 14, 24 + fine * 25],
         [137 + fine * 42, 143 + fine * 40, 132 + fine * 37],
         [71 + facet * 55 + fine * 24, 169 + facet * 43 + fine * 24, 163 + facet * 42 + fine * 24],
+        [142 + fine * 66, 86 + fine * 48, 41 + fine * 28],
       ];
       for (let t = 0; t < materials.length; t++) for (let c = 0; c < 3; c++) this.tiles[t][(y * TILE + x) * 3 + c] = colors[t][c];
     }
