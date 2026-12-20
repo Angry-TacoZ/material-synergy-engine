@@ -7,6 +7,7 @@ export type ParticleInspection = {
   bodies: BodyInfo[];
   body: BodyInfo | null;
   temperature: number;
+  strength: number | null;
   material: number;
 };
 

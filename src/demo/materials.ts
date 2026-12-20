@@ -2,6 +2,13 @@ import type { MaterialDefinition, WorldConfig, ReactionRule } from '../engine/co
 
 type LabMaterial = MaterialDefinition & { color: string; group: string; formula: string; description: string; reactions: readonly string[] };
 
+const woodFuel = () => ({
+  ignitionPoint: 343.5, exposureTicks: 90, extinctionPoint: 180,
+  fuelLoad: 1, burnRate: .00065, heatRelease: 42000, flameTemperature: 880,
+  flame: 'fire', flameChance: .55, smoke: 'smoke', smokeChance: .10, residue: 'ash', residueChance: .4,
+  remainingMass: .30, extinguishers: ['water', 'saltwater'], counter: 'ignition'
+});
+
 export const materials = [
   {
     "name": "Empty",
@@ -70,8 +77,9 @@ export const materials = [
     "group": "Solids",
     "state": "Solid",
     "formula": "Organic",
-    "description": "Connected wood moves as one piece and floats in water. Sustained heat can ignite it across a gap; acid erodes it cell by cell.",
+    "description": "Wood floats and carries loads. Heat weakens it. Cooling restores some strength, but burned wood stays weaker.",
     "reactions": [
+      "Overloaded wood → splinters",
       "Wood + sustained heat → charring + flames",
       "Wood above 650 °F for 1.5 s → ignition",
       "Acid erodes wood cell by cell"
@@ -84,10 +92,12 @@ export const materials = [
       "airTransfer": 0.16,
       "source": false
     },
-    combustion: { ignitionPoint: 343.5, exposureTicks: 90, extinctionPoint: 180,
-      fuelLoad: 1, burnRate: .00065, heatRelease: 42000, flameTemperature: 880,
-      flame: 'fire', flameChance: .55, smoke: 'smoke', smokeChance: .10, residue: 'ash', residueChance: .4,
-      remainingMass: .30, extinguishers: ['water', 'saltwater'], counter: 'ignition' }
+    combustion: woodFuel(),
+    failure: { stress: {
+      compression: 500, bending: 50000, interval: 24, minCells: 8, sectionRadius: 4,
+      limit: 48, fraction: .04, output: 'splinters', counter: 'woodFracture',
+      weakening: { startTemperature: 120, endTemperature: 540, hotStrength: .08, depletedStrength: .15 }
+    } }
   },
   {
     "name": "Stone",
@@ -483,10 +493,18 @@ export const materials = [
       "airTransfer": 0.16,
       "source": false
     }
+  },
+  {
+    name: 'Splinters', key: 'splinters', density: 650, color: '#b47742',
+    group: 'Powders', state: 'Powder', formula: 'Organic',
+    description: 'Broken wood falls as loose fragments. Hot splinters can keep burning.',
+    reactions: ['Splinters + sustained heat → flames'],
+    thermal: { initialTemperature: 0, capacity: 2, conductivity: .02, airTransfer: .16 },
+    combustion: woodFuel()
   }
 ] satisfies readonly LabMaterial[];
 
-export const M = { Empty: 0, Sand: 1, Water: 2, Wood: 3, Stone: 4, Lava: 5, Fire: 6, Oil: 7, Ice: 8, Steam: 9, Smoke: 10, Salt: 11, Saltwater: 12, Glass: 13, Ash: 14, Acid: 15, Concrete: 16, Grass: 17, Rubble: 18, Shards: 19 };
+export const M = { Empty: 0, Sand: 1, Water: 2, Wood: 3, Stone: 4, Lava: 5, Fire: 6, Oil: 7, Ice: 8, Steam: 9, Smoke: 10, Salt: 11, Saltwater: 12, Glass: 13, Ash: 14, Acid: 15, Concrete: 16, Grass: 17, Rubble: 18, Shards: 19, Splinters: 20 };
 
 
 const contactRules: ReactionRule[] = [

@@ -1,8 +1,14 @@
-import type { StressFailure } from './config';
+import type { StressFailure, Weakening } from './config';
+
+export function strengthFraction(curve: Weakening, temperature: number, fuelFraction: number) {
+  const heat = Math.max(0, Math.min(1, (temperature - curve.startTemperature) / (curve.endTemperature - curve.startTemperature)));
+  const depleted = curve.depletedStrength ?? 1;
+  return ((1 - heat) + heat * curve.hotStrength) * (depleted + fuelFraction * (1 - depleted));
+}
 
 // Route weight along shortest paths to supporting cells. Shared paths split
 // load; narrow connections collect it. Horizontal lever arms add bending stress.
-export function stressFailures(cells: number[], width: number, supports: number[], density: number, loadRatio: number, strength: StressFailure, gravity: number) {
+export function stressFailures(cells: number[], width: number, supports: number[], unitMass: number, strength: StressFailure, gravity: number, localStrength?: (cell: number) => number) {
   if (!supports.length) return [];
   const ids = new Map<number, number>(); cells.forEach((cell, id) => ids.set(cell, id));
   const distance = new Int32Array(cells.length); distance.fill(-1);
@@ -12,7 +18,6 @@ export function stressFailures(cells: number[], width: number, supports: number[
   for (let q = 0; q < queue.length; q++) for (const cell of neighbors(cells[queue[q]])) {
     const id = ids.get(cell); if (id !== undefined && distance[id] < 0) { distance[id] = distance[queue[q]] + 1; queue.push(id); }
   }
-  const unitMass = density / 1000 * loadRatio;
   for (let i = 0; i < cells.length; i++) { weight[i] = unitMass; moment[i] = unitMass * (cells[i] % width); }
   const failures: { cell: number; stress: number }[] = [];
   for (let q = queue.length - 1; q >= 0; q--) {
@@ -23,8 +28,9 @@ export function stressFailures(cells: number[], width: number, supports: number[
       for (let r = 1; r <= strength.sectionRadius && ids.has(cell + direction * r * width); r++) vertical++;
     }
     const section = Math.min(horizontal, vertical);
-    const stress = weight[id] * gravity / strength.compression
+    const demand = weight[id] * gravity / strength.compression
       + Math.abs(moment[id] - weight[id] * (cell % width)) * gravity / (strength.bending * section * section);
+    const stress = demand / (localStrength ? localStrength(cell) : 1);
     if (stress > 1) failures.push({ cell, stress });
     const parents = neighbors(cell).map(n => ids.get(n)).filter((p): p is number => p !== undefined && distance[p] === distance[id] - 1);
     for (const p of parents) { weight[p] += weight[id] / parents.length; moment[p] += moment[id] / parents.length; }

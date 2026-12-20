@@ -9,7 +9,7 @@ import './style.css';
 const CELL_SIZE = 1;
 const fahrenheit = (celsius: number) => Math.round(celsius * 9 / 5 + 32);
 const sim = new ParticleWorkerClient();
-let latestInspection: ParticleInspection = { ticks: 0, counts: {}, reactions: {}, bodies: [], body: null, temperature: 0, material: M.Empty };
+let latestInspection: ParticleInspection = { ticks: 0, counts: {}, reactions: {}, bodies: [], body: null, temperature: 0, strength: null, material: M.Empty };
 let selected = M.Sand, brush = 16, paused = false, speed = 1, erasing = false, panning = false;
 let workerFailureReported = false;
 let cursor = { x: 120, y: 50 }, keyboardCursor = false;
@@ -35,6 +35,7 @@ const floatButton = document.createElement('button'); floatButton.dataset.scene 
 const heatButton = document.createElement('button'); heatButton.dataset.scene = 'heat'; heatButton.innerHTML = 'Heat across a gap <span>↗</span>'; document.querySelector('.examples')!.append(heatButton);
 const ignitionButton = document.createElement('button'); ignitionButton.dataset.scene = 'ignite'; ignitionButton.innerHTML = 'Ignite across a gap <span>↗</span>'; document.querySelector('.examples')!.append(ignitionButton);
 const tipButton = document.createElement('button'); tipButton.dataset.scene = 'tip'; tipButton.innerHTML = 'Tip a beam <span>↗</span>'; document.querySelector('.examples')!.append(tipButton);
+const timberButton = document.createElement('button'); timberButton.dataset.scene = 'timber'; timberButton.innerHTML = 'Heat a support <span>↗</span>'; document.querySelector('.examples')!.append(timberButton);
 const stressButton = document.createElement('button'); stressButton.dataset.scene = 'stress'; stressButton.innerHTML = 'Concrete stress <span>↗</span>'; document.querySelector('.examples')!.append(stressButton);
 const shatterButton = document.createElement('button'); shatterButton.dataset.scene = 'shatter'; shatterButton.innerHTML = 'Shatter glass <span>↗</span>'; document.querySelector('.examples')!.append(shatterButton);
 const burnButton = document.createElement('button'); burnButton.dataset.scene = 'burn-tree'; burnButton.innerHTML = 'Burn a tree <span>↗</span>'; document.querySelector('.examples')!.append(burnButton);
@@ -98,12 +99,13 @@ async function updateStats() {
   const state = await sim.inspect(cursor.x, cursor.y);
   latestInspection = state;
   const counts = state.counts; el('particle-count').textContent = Object.values(counts).reduce((a, b) => a + b, 0).toLocaleString();
-  const events = [state.reactions.ignition && `Fuel ignited · ${state.reactions.ignition}`, state.reactions.cooling && `Lava cooled · ${state.reactions.cooling}`, state.reactions.melting && `Ice melted · ${state.reactions.melting}`, state.reactions.glass && `Glass formed · ${state.reactions.glass}`, state.reactions.dissolving && `Salt dissolved · ${state.reactions.dissolving}`, state.reactions.erosion && `Cells eroded · ${state.reactions.erosion}`, state.reactions.fracture && `Concrete fractured · ${state.reactions.fracture}`].filter(Boolean);
+  const events = [state.reactions.ignition && `Fuel ignited · ${state.reactions.ignition}`, state.reactions.cooling && `Lava cooled · ${state.reactions.cooling}`, state.reactions.melting && `Ice melted · ${state.reactions.melting}`, state.reactions.glass && `Glass formed · ${state.reactions.glass}`, state.reactions.dissolving && `Salt dissolved · ${state.reactions.dissolving}`, state.reactions.erosion && `Cells eroded · ${state.reactions.erosion}`, state.reactions.woodFracture && `Wood fractured · ${state.reactions.woodFracture}`, state.reactions.fracture && `Concrete fractured · ${state.reactions.fracture}`].filter(Boolean);
   el('reactions').innerHTML = events.length ? events.map(v => `<p><span class="event-dot"></span>${v}</p>`).join('') : 'Your experiments will appear here.';
   const body = state.body;
   if (state.reactions.shattering) el('reactions').insertAdjacentHTML('beforeend', `<p><span class="event-dot"></span>Glass shattered · ${state.reactions.shattering}</p>`);
   el('temperature-info').textContent = `${fahrenheit(state.temperature)} °F`;
   el('piece-info').textContent = body ? `${body.material} piece · ${body.cells.toLocaleString()} cells · ${body.mass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u${body.carriedMass > .001 ? ` · carrying ${body.carriedMass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u` : ''}` : 'Point at a solid to inspect its mass.';
+  if (state.strength !== null) el('piece-info').textContent += ` · Local strength ${Math.round(state.strength * 100)}%`;
 }
 class SandboxScene extends Phaser.Scene {
   private texture!: Phaser.Textures.CanvasTexture;
@@ -145,7 +147,7 @@ class SandboxScene extends Phaser.Scene {
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => { keyboardCursor = false; cursor = this.pointerCell(p); sim.moveCursor(cursor.x, cursor.y); });
     this.input.on('gameout', () => { this.lastPoint = null; this.lastPanPoint = null; });
     void sim.load('landscape').then(updateStats).catch(reportWorkerError);
-    window.render_game_to_text = () => JSON.stringify({ coordinates: `origin top-left; x right; y down; ${sim.width}×${sim.height} cells`, simulationHz: 60, massUnits: 'one water cell = 1 u', bodies: latestInspection.bodies, paused, selected: materials[selected].name, erasing, panning, brush, speed, zoom: this.viewport.zoom, viewport: this.viewport, ticks: latestInspection.ticks, counts: latestInspection.counts, reactions: latestInspection.reactions, cursor, temperature: fahrenheit(latestInspection.temperature), temperatureUnit: '°F' });
+    window.render_game_to_text = () => JSON.stringify({ coordinates: `origin top-left; x right; y down; ${sim.width}×${sim.height} cells`, simulationHz: 60, massUnits: 'one water cell = 1 u', bodies: latestInspection.bodies, paused, selected: materials[selected].name, erasing, panning, brush, speed, zoom: this.viewport.zoom, viewport: this.viewport, ticks: latestInspection.ticks, counts: latestInspection.counts, reactions: latestInspection.reactions, cursor, temperature: fahrenheit(latestInspection.temperature), strength: latestInspection.strength, temperatureUnit: '°F' });
     window.advanceTime = async (ms: number) => { await sim.advanceTime(ms); await updateStats(); };
   }
   update(_time: number, _delta: number) {

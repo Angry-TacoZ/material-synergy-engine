@@ -32,7 +32,7 @@ There is no universal material burn timer. Exposure, fuel, heat, geometry and co
 
 `fuel`, `burning` and gas `emissionSource` travel through particle swaps and rigid-body rotation together with temperature, exposure and UVs. Placement and clearing reset them. Connected-body mass falls linearly with fuel toward `remainingMass`; only actual consumption triggers mass recalculation. Existing support, gravity, buoyancy and collision code uses that changing mass. Consuming a connecting cell updates the existing topology cache, releasing unsupported branches. Wood does not turn into loose fire when first ignited.
 
-This is progressive erosion of load-bearing sections, not a new elastic wood-fracture solver. Within a surviving rigid piece, the existing geometric centre/inertia approximation remains. Ash conversion and emitted gas are qualitative fixed-volume cells, not a mass-conserving chemistry model.
+The original combustion benchmarks below cover progressive erosion only. Wood now also uses [temperature and fuel dependent stress failure](../README.md#connected-solids). Within a surviving rigid piece, the existing geometric centre/inertia approximation remains. Ash conversion and emitted gas are qualitative fixed-volume cells, not a mass-conserving chemistry model.
 
 ## Flame rendering
 

@@ -1,6 +1,6 @@
 # Material Synergy Engine
 
-A reusable 2D material engine with a Particle Lab test harness built with Phaser, TypeScript, and Vite. Paint 19 materials and explore qualitative reactions: lava ignites wood and oil, water cools lava into stone and steam, heat melts ice and turns sand into glass, salt dissolves into water, and acid erodes exposed solids.
+A reusable 2D material engine with a Particle Lab test harness built with Phaser, TypeScript, and Vite. Paint 20 materials and explore qualitative reactions: lava ignites wood and oil, water cools lava into stone and steam, heat melts ice and turns sand into glass, salt dissolves into water, and acid erodes exposed solids.
 
 ## Engine configuration
 
@@ -60,6 +60,12 @@ Acid is a simplified game material: one acid cell consumes one exposed wood or s
 Solid motion has vertical acceleration, collisions, density-based buoyancy, and rotation. Overhanging pieces tip when their centre of mass lies outside the supporting footprint. Uneven buoyancy rotates floating pieces; slender upright floating shapes receive one tiny perturbation to escape perfect grid symmetry. Try **Tip a beam**.
 
 Rigid poses retain floating-point cell coordinates while rotating. Rasterization assigns unique nearby voxels to preserve particle count, temperature, and texture coordinates. Outlines change slightly from voxel rounding. This is an approximate torque/collision solver, without full horizontal dynamics, friction, or a general contact-impulse solver.
+
+Try **Heat a support**. Two wooden posts carry identical stone slabs. Lava heats the right post. Point at a post to read the local strength as a percentage of its original capacity. The loaded hot section can break into loose splinters before ignition. Splinters retain temperature, remaining fuel fraction and active burning. The left post provides a cold control.
+
+A solid can opt into `failure.stress.weakening`. Wood uses `{ startTemperature: 120, endTemperature: 540, hotStrength: 0.08, depletedStrength: 0.15 }` in model degrees. Compression and bending capacity decrease linearly from full strength to 8% over that temperature range, clamped at both ends. A separate multiplier drops linearly from 100% to 15% as fuel runs out. Cooling reverses only the temperature effect. Omit `depletedStrength` for heat alone. Both strength fractions must be positive and at most one.
+
+`sim.strengthAt(x, y)` returns the combined fraction, 1 for constant-strength stress materials, or null for cells without a stress model. This measures capacity, not load or probability of failure. Wood checks stress every 24 ticks for pieces of at least eight cells. The model spreads total load evenly before routing it through the structure. Results depend on cell scale and are intended for gameplay.
 
 Concrete has authored compression and bending strengths. A support-path model distributes weight toward supporting cells; narrow sections accumulate stress, while thicker sections resist bending. Overloaded cells become equal-density rubble, allowing disconnected chunks to fall. Try **Concrete stress**. The model is not an elastic structural solver or an engineering safety tool; carried loads are approximated and strength depends on voxel scale.
 
