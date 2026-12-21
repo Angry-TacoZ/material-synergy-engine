@@ -1,6 +1,6 @@
 # Material Synergy Engine
 
-A reusable 2D material engine with a Particle Lab test harness built with Phaser, TypeScript, and Vite. Paint 20 materials and explore qualitative reactions: lava ignites wood and oil, water cools lava into stone and steam, heat melts ice and turns sand into glass, salt dissolves into water, and acid erodes exposed solids.
+A reusable 2D material engine with a Particle Lab test harness built with Phaser, TypeScript, and Vite. Paint 20 materials and explore qualitative reactions: lava ignites wood and oil, lava can solidify as water absorbs enough energy to boil, heat melts ice and turns sand into glass, salt dissolves into water, and acid erodes exposed solids.
 
 ## Engine configuration
 
@@ -33,7 +33,7 @@ sim.set(11, 143, sim.materialId('solvent'));
 sim.step();
 ```
 
-Thermal config declares initial temperature, sustained source status, heat capacity, conductivity, exposed-air transfer, and optional phase-change point, heat budget, output and counter. Optional `combustion` data declares sustained ignition exposure, finite fuel, burn rate, heat release, gas emissions, residue, mass loss and extinguishing materials. Burning fuel retains its material identity. The older `flammability` and `heatIgnition` replacement behaviors remain available to other engine consumers, but cannot be combined with progressive combustion on one material. Particle Lab uses progressive combustion exclusively. See [combustion design and verification](docs/combustion.md).
+Thermal config declares initial temperature, heat capacity, conductivity, exposed-air transfer and optional liquid expansion. Use `WorldConfig.phases` for energy-driven changes. The original one-way `thermal.phaseChange` and fixed `source` settings remain available for older worlds. Optional `combustion` data declares sustained ignition exposure, finite fuel, burn rate, heat release, gas emissions, residue, mass loss and extinguishing materials. Burning fuel retains its material identity. The older `flammability` and `heatIgnition` replacement behaviors remain available to other engine consumers, but cannot be combined with progressive combustion on one material. Particle Lab uses progressive combustion exclusively. See [combustion design and verification](docs/combustion.md).
 
 Failure config declares impact speed thresholds and stress compression/bending strengths, evaluation interval, section sampling radius, minimum body size, fracture budget, output and counter. Lifetimes, emissions, motion cadence and vapor drift are also data. Omitted behaviors are inactive. No callbacks or executable config are required.
 
@@ -73,13 +73,31 @@ Glass shatters into equal-density loose shards when its downward relative impact
 
 ## Heat transfer
 
+Try **Boil through glass**. A continuous glass membrane separates a shallow layer of water from a finite lava reservoir. Point at water as it reaches 212 °F. The inspector shows how much latent heat it has absorbed while the temperature holds steady. Steam rises and can condense against the cooler lid. The membrane is one cell thick at every resolution.
+
+Define the transitions once for a material family. The same boundaries work with an empty reaction list.
+
+```ts
+const phases: WorldConfig['phases'] = [
+  { cold: 'ice', hot: 'water', point: 0, latentHeat: 40, heatingCounter: 'melting', coolingCounter: 'freezing' },
+  { cold: 'water', hot: 'steam', point: 100, latentHeat: 600, heatingCounter: 'boiling', coolingCounter: 'condensation' },
+];
+```
+
+Each material key refers to a configured particle type. Heat capacity is energy per cell per model degree. A water cell starting at 0 needs 400 units to reach 100 and another 600 to vaporize. Removing heat reverses partial progress first. Once a transition completes, surplus energy changes the new phase's temperature using its own capacity. The reverse transition releases the same latent energy. `sim.addHeat(x, y, energy)` applies a signed energy input to a finite cell. `latentEnergyAt` returns signed progress in energy units and `phaseProgressAt` returns the target and fraction or null. Clearing and repainting reset progress. Swaps and rigid motion carry it with the particle.
+
+Stone and lava share a reversible boundary at 800. Sand fuses irreversibly into glass at 900. Brine separates at 105 when it has absorbed its latent heat and an adjacent space is available for salt. A blocked cell retains the energy until space opens. All thresholds are authored game values at a single assumed pressure.
+
+
 Lava and fire heat a separate coarse field that spreads and fades through nearby space. Particles carry temperature as they move. Adjacent matter conducts heat; exposed surfaces exchange heat with the surrounding field. Wood conducts more slowly than mineral materials, and water has a higher heat capacity. Ice starts at -10 model degrees, warms toward 0, then absorbs a finite melting-heat budget before changing into water. Dry-grass-like lab material requires 24 consecutive ticks above approximately 550 °F; wood requires 90 ticks above approximately 650 °F. Oil requires 18 ticks above 482 °F. Direct contact heats fuel without replacing it. Wood chars and loses mass while remaining a connected solid; exhausted sections become ash and release unsupported branches. Water and saltwater quench neighboring fuel, retaining its remaining fuel and char.
 
 Try **Burn a tree** for a repeatable localized ignition at a contained ember bed below the fir. **Fir tree** remains the unlit control.
 
 Try **Heat across a gap**: glass walls keep lava away from the ice. The nearby block melts from its exposed edges while the distant block stays cold. Try **Ignite across a gap** to compare grass and wood heated without contact. Point the brush at air or matter to inspect temperature. Clear resets particles, temperature, and residual heat.
 
-Thermal updates run at 20 Hz alongside 60 Hz particle motion, using an 8-pixel field with diffusion/cooling. Particle Lab displays temperatures in Fahrenheit; the internal values remain on the original Celsius-like model scale, so reaction thresholds and replays are unchanged. Capacities and phase-change heat are authored game parameters. Ambient is fixed at 0 model degrees (shown as 32 °F), lava/fire act as sustained heat sources, and material heating currently adds non-contact ice melting. Heat does not model physical radiation occlusion, convection, calibrated conduction, or energy conservation.
+Particle motion runs at 60 Hz and conduction at 20 Hz. In phase-enabled worlds adjacent cells exchange equal and opposite heat using the lower conductivity, limited to a quarter of either cell's capacity per face for numerical stability. A liquid with positive `thermal.expansion` has lower flow density when warm, so cooler particles can sink and move warmer ones upward. This approximation keeps cell volume and nominal mass fixed. Legacy worlds without phases or finite radiators retain their original thermal update path.
+
+Ambient is 0 model degrees (32 °F). Finite `radiates` cells cool while exposed. The 8-cell air field approximates heating across gaps and can leak around barriers. Only insulated contact exchange and reversible phase budgets are tested for energy conservation. Air, combustion, chemical reactions, particle removal and open boundaries are external sources or sinks. Flame gas still expires and water still quenches burning fuel. Steam has no lifetime timer. Gas can leave at the top edge. There is no pressure solver or calibrated thermochemistry.
 
 ## Density and mass
 
@@ -87,7 +105,7 @@ Every material has a representative model density. Each equal-volume cell has ma
 
 Heavier liquids settle beneath lighter liquids. Wood and ice float partially submerged; stone and glass sink. All solid masses share the same free-fall acceleration. Displaced-liquid mass provides buoyancy, fluid drag slows motion, and supported cargo contributes to a piece's load. Small loads can rise with a wooden raft; sufficiently heavy loads sink it. Body weight and downward momentum determine whether a piece can nudge loose powder sideways. Collision and movement preserve particle counts; cleared scenes reset momentum.
 
-Density values are nominal game parameters rather than temperature-dependent measurements. Buoyancy estimates immersion from fluid alongside solid row segments; load sharing and powder resistance are approximations. There is no physical length scale, kilogram mass, full pressure solver, or general rigid-body dynamics. Combustion reduces connected-body mass progressively toward the configured remaining-mass fraction. Exhaustion replaces the cell with its configured residue. Other chemical reactions and phase changes still replace fixed-volume cells. Emission/residue counts do not conserve physical mass.
+Density values are nominal game parameters with optional thermal expansion for flow and buoyancy. Buoyancy estimates immersion from fluid alongside solid row segments; load sharing and powder resistance are approximations. There is no physical length scale, kilogram mass, full pressure solver, or general rigid-body dynamics. Combustion reduces connected-body mass progressively toward the configured remaining-mass fraction. Exhaustion replaces the cell with its configured residue. Other chemical reactions and phase changes still replace fixed-volume cells. Emission/residue counts do not conserve physical mass.
 
 ## Run
 
@@ -110,4 +128,4 @@ Runs deterministic simulation tests, TypeScript checking, and the production bui
 
 ## Scope
 
-This is a game with simplified material rules, not a scientific chemistry simulator. Reactions combine adjacency, approximate thermal ice melting, and finite particle lifetimes, without oxygen, pressure, or energy conservation. Short-lived flame gas rises away from burning fuel; procedural flame tongues stay rooted at active surfaces. Flames expire into empty space, while ash comes only from consumed fuel. No accounts, servers, paid APIs, or external persistence are used. Scenes are not saved across reloads. Fonts use Google Fonts with local fallbacks.
+This is a game with simplified material rules, not a scientific chemistry simulator. Reactions combine adjacency, thermal phase transitions, and finite flame and smoke lifetimes, without oxygen, pressure, or energy conservation. Short-lived flame gas rises away from burning fuel; procedural flame tongues stay rooted at active surfaces. Flames expire into empty space, while ash comes only from consumed fuel. No accounts, servers, paid APIs, or external persistence are used. Scenes are not saved across reloads. Fonts use Google Fonts with local fallbacks.

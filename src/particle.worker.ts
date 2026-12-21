@@ -65,6 +65,7 @@ function inspection(x: number, y: number): ParticleInspection {
     reactions: { ...sim.reactions },
     bodies: sim.bodySummaries(),
     body: sim.bodyAt(x, y),
+    phase: sim.phaseProgressAt(x, y),
     strength: sim.strengthAt(x, y),
     temperature: sim.temperatureAt(x, y),
     material: sim.cells[y * WIDTH + x],
