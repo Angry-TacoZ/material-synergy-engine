@@ -63,6 +63,8 @@ export class Simulation {
   private rowWordCount: number;
   private combustionMassDirty = false;
   private thermal: ThermalField;
+  private radiation: ThermalField;
+  private airGains: Float32Array;
   readonly registry: ReturnType<typeof compileConfig>;
   readonly materials: ReturnType<typeof compileConfig>['materials'];
   reactions: Record<string, number>;
@@ -98,6 +100,8 @@ export class Simulation {
     this.ignitionBits = new Uint32Array(Math.ceil(this.#cells.length / 32));
     this.rowWordCount = Math.ceil(width / 32);
     this.occupiedBits = new Uint32Array(height * this.rowWordCount);
+    this.radiation = new ThermalField(width, height, true);
+    this.airGains = new Float32Array(this.#cells.length);
     this.thermal = new ThermalField(width, height);
   }
   random() { this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0; return this.seed / 4294967296; }
@@ -122,11 +126,12 @@ export class Simulation {
     this.revision++; this.#cells[i] = type; this.updateIgnitionMembership(i); this.updateOccupied(i); this.temperature[i] = material.thermal.initialTemperature;
     this.fuel[i] = material.combustion?.fuelLoad ?? 0; this.burning[i] = 0; this.emissionSource[i] = 0;
     this.fusionHeat[i] = 0; this.ignitionExposure[i] = 0; if (material.thermal.source) this.thermal.wake();
+    if (material.thermal.radiates) this.radiation.wake();
     this.surfaceUV[i] = (Math.floor(i / this.width) << 16) | (i % this.width);
     this.life[i] = material.lifetime ? material.lifetime.min + Math.floor(this.random() * material.lifetime.range) : 0;
     this.moved[i] = 1;
   }
-  clear() { this.solidRevision++; this.revision++; this.#cells.fill(0); this.life.fill(0); this.surfaceUV.fill(0); this.temperature.fill(0); this.nextTemperature.fill(0); this.fusionHeat.fill(0); this.fuel.fill(0); this.burning.fill(0); this.emissionSource.fill(0); this.ignitionExposure.fill(0); this.ignitionBits.fill(0); this.occupiedBits.fill(0); this.thermal.clear(); this.pendingShatter.clear(); this.owners.fill(0); this.nextOwners.fill(0); this.solidGroups = []; this.combustionMassDirty = false; this.ticks = 0; for (const k of Object.keys(this.reactions) as (keyof typeof this.reactions)[]) this.reactions[k] = 0; }
+  clear() { this.solidRevision++; this.revision++; this.#cells.fill(0); this.life.fill(0); this.surfaceUV.fill(0); this.temperature.fill(0); this.nextTemperature.fill(0); this.fusionHeat.fill(0); this.fuel.fill(0); this.burning.fill(0); this.emissionSource.fill(0); this.ignitionExposure.fill(0); this.ignitionBits.fill(0); this.occupiedBits.fill(0); this.thermal.clear(); this.radiation.clear(); this.pendingShatter.clear(); this.owners.fill(0); this.nextOwners.fill(0); this.solidGroups = []; this.combustionMassDirty = false; this.ticks = 0; for (const k of Object.keys(this.reactions) as (keyof typeof this.reactions)[]) this.reactions[k] = 0; }
   paint(x: number, y: number, radius: number, type: number) { for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) if (dx * dx + dy * dy <= radius * radius) { const px = x + dx, py = y + dy; if (px >= 0 && py >= 0 && px < this.width && py < this.height && (type === 0 || this.#cells[py * this.width + px] === 0)) this.set(px, py, type); } }
   private updateIgnitionMembership(i: number) {
     const word = i >>> 5, bit = 1 << (i & 31);
@@ -190,7 +195,14 @@ export class Simulation {
   private fluidDensity(i: number) {
     if (i < 0 || i >= this.#cells.length) return 0;
     const t = this.#cells[i];
-    return this.materials[t].state === 'Liquid' ? this.materials[t].density / 1000 : 0;
+    return this.materials[t].state === 'Liquid' ? this.flowDensity(i) / 1000 : 0;
+  }
+  // Thermal expansion changes buoyancy and flow ordering, never the cell's mass.
+  private flowDensity(i: number) {
+    const { density, thermal } = this.materials[this.#cells[i]];
+    if (!thermal.expansion) return density;
+    const delta = this.temperature[i] - thermal.initialTemperature;
+    return density / Math.max(.1, 1 + thermal.expansion * delta);
   }
   private buoyancy(body: SolidBody) {
     let displaced = 0, momentX = 0, momentY = 0;
@@ -367,7 +379,7 @@ export class Simulation {
     for (const body of this.pendingShatter) {
       const failure = this.materials[body.type].failure!.impact!;
       for (const i of body.cells) if (this.#cells[i] === body.type) {
-        const temp = this.temperature[i]; this.change(i, this.materialId(failure.output)); this.temperature[i] = temp; this.count(failure.counter);
+        this.transform(i, this.materialId(failure.output), true); this.count(failure.counter);
       }
     }
     this.pendingShatter.clear();
@@ -485,38 +497,165 @@ export class Simulation {
   temperatureAt(x: number, y: number) {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return 0;
     const i = y * this.width + x;
-    return this.#cells[i] ? this.temperature[i] : this.thermal.at(x, y);
+    return this.#cells[i] ? this.temperature[i] : Math.max(this.thermal.at(x, y), this.radiation.at(x, y));
+  }
+  /** Apply model energy to one finite cell, resolving any crossed phase boundaries. */
+  addHeat(x: number, y: number, energy: number) {
+    if (!Number.isFinite(energy)) throw new RangeError('Invalid heat input');
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= this.width || y < 0 || y >= this.height) return false;
+    const i = y * this.width + x, type = this.#cells[i];
+    const thermal = this.materials[type].thermal;
+    if (!type || thermal.source) return false;
+    const next = this.temperature[i] + energy / thermal.capacity;
+    if (!Number.isFinite(Math.fround(next))) throw new RangeError('Temperature outside storage range');
+    this.resolvePhase(i, next);
+    this.thermal.wake();
+    this.revision++;
+    return true;
+  }
+  phaseProgressAt(x: number, y: number) {
+    const energy = this.latentEnergyAt(x, y);
+    if (!energy) return null;
+    const phases = this.registry.phases[this.#cells[y * this.width + x]];
+    const boundary = energy > 0 ? phases.up : phases.down;
+    if (!boundary) return null;
+    const blocked = boundary.residue !== undefined && Math.abs(energy) >= boundary.latentHeat &&
+      !this.adjacent(y * this.width + x).some(n => !this.#cells[n]);
+    return { ...(blocked && { blocked }), target: this.materials[boundary.output].name, fraction: Math.min(1, Math.abs(energy) / boundary.latentHeat) };
+  }
+  /** Signed latent energy stored at the current phase boundary. */
+  latentEnergyAt(x: number, y: number) {
+    return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < this.width && y >= 0 && y < this.height ? this.fusionHeat[y * this.width + x] : 0;
+  }
+  // Debris and burnout residue keep energy even when the donor has no phase
+  // boundary. Other replacements carry heat only for phase participants.
+  private transform(i: number, output: number, carryHeat = false) {
+    const type = this.#cells[i], { up, down } = this.registry.phases[type];
+    const donor = this.materials[type].thermal;
+    const energy = this.temperature[i] * donor.capacity + this.fusionHeat[i];
+    this.change(i, output);
+    const thermal = this.materials[output].thermal;
+    if (output && !thermal.source && (carryHeat || up || down || donor.phaseChange))
+      this.resolvePhase(i, energy / thermal.capacity);
+  }
+  // Positive progress melts/boils, negative progress freezes/condenses.
+  // Opposite heat flow repays partial progress before temperature can move.
+  private resolvePhase(i: number, temperature: number, conducting = false) {
+    const legacy = this.materials[this.#cells[i]].thermal.phaseChange;
+    if (legacy) {
+      const capacity = this.materials[this.#cells[i]].thermal.capacity;
+      // Preserve the one-way legacy conduction rule. Explicit signed input
+      // can also withdraw previously stored energy before melting.
+      if (!conducting) {
+        temperature += this.fusionHeat[i] / capacity;
+        this.fusionHeat[i] = 0;
+      }
+      if (temperature > legacy.point) {
+        this.fusionHeat[i] += (temperature - legacy.point) * capacity;
+        temperature = legacy.point;
+      }
+      this.temperature[i] = temperature;
+      if (this.fusionHeat[i] >= legacy.heat) {
+        const surplus = this.fusionHeat[i] - legacy.heat;
+        const output = this.materialId(legacy.output);
+        this.change(i, output);
+        if (!conducting && output && !this.materials[output].thermal.source)
+          this.temperature[i] = legacy.point + surplus / this.materials[output].thermal.capacity;
+        this.count(legacy.counter);
+      }
+      return;
+    }
+    let type = this.#cells[i];
+    let stored = this.fusionHeat[i];
+    while (true) {
+      const { up, down } = this.registry.phases[type];
+      const capacity = this.materials[type].thermal.capacity;
+      temperature += stored / capacity;
+      stored = 0;
+      const boundary = up && temperature > up.point ? up : down && temperature < down.point ? down : undefined;
+      if (!boundary) break;
+      const direction = boundary === up ? 1 : -1;
+      stored = (temperature - boundary.point) * capacity;
+      temperature = boundary.point;
+      if (Math.abs(stored) < boundary.latentHeat) break;
+      if (boundary.residue !== undefined) {
+        // A sealed solution keeps its energy and solute until there is room to separate.
+        const space = this.adjacent(i).find(n => !this.#cells[n]);
+        if (space === undefined) break;
+        this.change(space, boundary.residue);
+      }
+      stored -= direction * boundary.latentHeat;
+      type = boundary.output;
+      this.change(i, type);
+      this.count(boundary.counter);
+    }
+    this.temperature[i] = temperature;
+    this.fusionHeat[i] = stored;
   }
   private transferHeat() {
     if (this.ticks % THERMAL_INTERVAL) return;
-    if (!this.thermal.update(this.#cells, this.temperature, this.width, this.materials, this.burning)) {
-      return;
+    const activeAir = this.thermal.update(this.#cells, this.temperature, this.width, this.materials, this.burning);
+    const radiating = this.radiation.update(this.#cells, this.temperature, this.width, this.materials);
+    let requested = 0;
+    if (radiating) this.airGains.fill(0);
+    // Contact conduction continues after the last hot source disappears.
+    if (!activeAir && !radiating) {
+      if (!this.registry.dynamicHeat[0] && !this.#cells.some(type => this.registry.dynamicHeat[type])) return;
+      // Avoid a full neighbor pass for ambient worlds, including the cold tree preset.
+      let i = 0;
+      while (i < this.temperature.length && this.temperature[i] === 0 && !this.fusionHeat[i]) i++;
+      if (i === this.temperature.length) return;
     }
     // Double buffering prevents scan direction from deciding which side heats first.
     this.nextTemperature.set(this.temperature);
     for (let y = 0; y < this.height; y++) for (let x = 0; x < this.width; x++) {
       const i = y * this.width + x, type = this.#cells[i];
       if (!type || this.materials[type].thermal.source) continue;
-      const temp = this.temperature[i], { capacity, airTransfer, phaseChange } = this.materials[type].thermal;
+      const dynamic = this.registry.dynamicHeat[type];
+      const temp = this.temperature[i], { capacity, airTransfer } = this.materials[type].thermal;
       let exchange = 0, exposed = false;
       for (let side = 0; side < 4; side++) {
         const n = side === 0 ? (x ? i - 1 : -1) : side === 1 ? (x + 1 < this.width ? i + 1 : -1) : side === 2 ? (y ? i - this.width : -1) : (y + 1 < this.height ? i + this.width : -1);
-        if (n < 0 || !this.#cells[n] || this.materials[this.#cells[n]].state === 'Gas') { exposed = true; continue; }
+        if (n < 0 || !this.#cells[n] || (!dynamic && !this.registry.dynamicHeat[this.#cells[n]] && this.materials[this.#cells[n]].state === 'Gas')) { exposed = true; continue; }
         // The less conductive participant limits exchange.
-        const conductivity = Math.min(this.materials[type].thermal.conductivity, this.materials[this.#cells[n]].thermal.conductivity);
+        const other = this.materials[this.#cells[n]].thermal;
+        const conductivity = dynamic || this.registry.dynamicHeat[this.#cells[n]]
+          ? Math.min(this.materials[type].thermal.conductivity, other.conductivity, capacity / 4, other.capacity / 4)
+          : Math.min(this.materials[type].thermal.conductivity, other.conductivity);
         exchange += conductivity * (this.temperature[n] - temp);
       }
-      if (exposed || this.materials[type].state === 'Gas') exchange += airTransfer * (this.thermal.at(x, y) - temp);
-      let next = temp + exchange / capacity;
-      if (phaseChange && next > phaseChange.point) {
-        this.fusionHeat[i] += (next - phaseChange.point) * capacity; next = phaseChange.point; // Heat goes into melting at the phase boundary.
+      if (exposed || (!dynamic && this.materials[type].state === 'Gas')) {
+        // A finite emitter must not heat itself from its own coarse air bin.
+        const rate = dynamic ? Math.min(airTransfer, capacity / 4) : airTransfer;
+        if (this.materials[type].thermal.radiates) exchange -= rate * temp;
+        else {
+          const ambient = this.thermal.at(x, y);
+          const air = radiating ? Math.max(ambient, this.radiation.at(x, y)) : ambient;
+          exchange += rate * (air - temp);
+          if (air > temp && air > ambient) {
+            const gain = rate * (air - Math.max(temp, ambient));
+            requested += gain;
+            this.airGains[i] = gain / capacity;
+          }
+        }
       }
-      this.nextTemperature[i] = next;
+      this.nextTemperature[i] = temp + exchange / capacity;
+    }
+    // Diffusion gives a target temperature, not a second reservoir of heat.
+    // Scale only positive radiation gains to the emitters' actual losses.
+    if (requested > this.radiation.budget) {
+      const excess = 1 - this.radiation.budget / requested;
+      for (let i = 0; i < this.airGains.length; i++)
+        this.nextTemperature[i] -= excess * this.airGains[i];
     }
     this.temperature.set(this.nextTemperature);
     for (let i = 0; i < this.#cells.length; i++) {
-      const phase = this.materials[this.#cells[i]].thermal.phaseChange;
-      if (phase && this.fusionHeat[i] >= phase.heat) { this.change(i, this.materialId(phase.output)); this.count(phase.counter); }
+      const type = this.#cells[i];
+      if (!type) continue;
+      const { up, down } = this.registry.phases[type];
+      if (this.materials[type].thermal.phaseChange || (up && this.temperature[i] > up.point) ||
+          (down && this.temperature[i] < down.point) || ((up || down) && this.fusionHeat[i]))
+        this.resolvePhase(i, this.temperature[i], true);
     }
   }
   private evaluateHeatIgnition() {
@@ -537,7 +676,7 @@ export class Simulation {
         const ignition = material.thermal.heatIgnition;
         if (!ignition) continue;
         this.ignitionExposure[i] = this.temperature[i] >= ignition.point ? Math.min(65535, this.ignitionExposure[i] + 1) : 0;
-        if (this.ignitionExposure[i] >= ignition.holdTicks) { this.change(i, this.materialId(ignition.output)); this.count(ignition.counter); }
+        if (this.ignitionExposure[i] >= ignition.holdTicks) { this.transform(i, this.materialId(ignition.output)); this.count(ignition.counter); }
         this.updateIgnitionMembership(i);
       }
     }
@@ -577,8 +716,7 @@ export class Simulation {
     this.temperature[i] = Math.min(burn.flameTemperature, this.temperature[i] + consumed * burn.heatRelease / this.materials[type].thermal.capacity);
     // A tiny terminal remainder avoids asymptotic smouldering forever.
     if (this.fuel[i] <= burn.fuelLoad * .005) {
-      const temperature = this.temperature[i]; this.change(i, this.random() < burn.residueChance ? ids.residue : 0);
-      if (this.#cells[i]) this.temperature[i] = temperature;
+      this.transform(i, this.random() < burn.residueChance ? ids.residue : 0, true);
       return;
     }
     if (outlet >= 0) {
@@ -613,11 +751,10 @@ export class Simulation {
       const unitMass = curve ? body.load / body.cells.length : material.density / 1000 * (body.load / body.mass);
       const failures = stressFailures(body.cells, this.width, supports, unitMass, failure, GRAVITY, localStrength);
       for (const i of failures) {
-        const temp = this.temperature[i], fuel = this.fuel[i], burning = this.burning[i];
+        const fuel = this.fuel[i], burning = this.burning[i];
         const exposure = this.ignitionExposure[i];
         const output = this.materialId(failure.output);
-        this.change(i, output);
-        this.temperature[i] = temp;
+        this.transform(i, output, true);
         const debris = this.materials[output].combustion;
         if (curve && material.combustion && debris) {
           this.fuel[i] = fuel / fullFuel * debris.fuelLoad;
@@ -657,7 +794,7 @@ export class Simulation {
           if (condition?.probability !== undefined && this.random() >= condition.probability) continue;
           for (const output of rule.outputs) {
             const target = output.target === 'self' ? i : output.target === 'neighbor' ? n : neighbors.find(k => !this.#cells[k]);
-            if (target !== undefined) this.change(target, output.material);
+            if (target !== undefined) this.transform(target, output.material);
           }
           this.count(rule.counter);
           if (rule.stop) { stop = true; break; }
@@ -668,7 +805,7 @@ export class Simulation {
       const lifetime = this.materials[t].lifetime;
       if (lifetime) {
         if (this.life[i] > 0) this.life[i]--;
-        if (!this.life[i]) { this.change(i, this.materialId(lifetime.output)); this.count(lifetime.counter); continue; }
+        if (!this.life[i]) { this.transform(i, this.materialId(lifetime.output)); this.count(lifetime.counter); continue; }
         const spawn = lifetime.spawnAbove;
         if (spawn && this.random() < spawn.chance && y > 0 && !this.#cells[i - this.width]) this.change(i - this.width, this.materialId(spawn.output));
       }
@@ -687,7 +824,8 @@ export class Simulation {
         if (!other) return true;
         const otherState = this.materials[other].state;
         if (otherState !== 'Liquid' && otherState !== 'Gas') return false;
-        return direction > 0 ? this.materials[t].density > this.materials[other].density : this.materials[t].density < this.materials[other].density;
+        if (other === t && (!this.materials[t].thermal.expansion || this.moved[n] || n !== i + this.width)) return false;
+        return direction > 0 ? this.flowDensity(i) > this.flowDensity(n) : this.flowDensity(i) < this.flowDensity(n);
       };
       let dest = -1;
       const upwardChoices = motion?.diagonalFirstChance !== undefined && this.random() < motion.diagonalFirstChance ? [side, 0, -side] : [0, side, -side];

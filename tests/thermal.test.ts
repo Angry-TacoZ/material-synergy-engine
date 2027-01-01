@@ -5,7 +5,7 @@ import { Simulation, M } from '../src/simulation.ts';
 const step = (s: Simulation, n: number) => { for (let i = 0; i < n; i++) s.step(); };
 const scene = (gap: number, hot = true) => {
   const s = new Simulation(160, 40);
-  for (let x = 0; x < 160; x++) s.set(x, 39, M.Stone);
+  for (let x = 0; x < 160; x++) s.set(x, 39, M.Glass);
   for (let y = 30; y < 39; y++) { s.set(11, y, M.Glass); s.set(20, y, M.Glass); }
   for (let y = 31; y < 39; y++) for (let x = 12; x < 20; x++) s.set(x, y, hot ? M.Lava : M.Glass);
   for (let y = 33; y < 39; y++) for (let x = 20 + gap; x < 26 + gap; x++) s.set(x, y, M.Ice);
@@ -28,7 +28,8 @@ test('heat falls off with distance and cold scenes do not melt spontaneously', (
 
 test('temperature follows falling pieces and clearing removes residual heat', () => {
   const s = new Simulation(48, 48); s.set(15, 10, M.Glass); s.temperature[10 * 48 + 15] = 250;
-  step(s, 6); assert.equal(s.temperature[11 * 48 + 15], 250);
+  step(s, 6); // Two exposed 20 Hz updates, each losing 0.16 / 2 of the remaining heat.
+  assert.ok(Math.abs(s.temperature[11 * 48 + 15] - 250 * .92 ** 2) < .001);
   s.set(10, 47, M.Lava); step(s, 30); assert.ok(s.temperatureAt(18, 46) > 0);
   s.clear(); assert.equal(s.temperatureAt(18, 46), 0); assert.ok(s.temperature.every(t => t === 0));
 });

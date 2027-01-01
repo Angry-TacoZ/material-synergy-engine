@@ -7,6 +7,20 @@ export function loadScene(sim: Simulation, preset: string) {
     const rect = (x: number, y: number, w: number, h: number, t: number) => { for (let yy = Math.floor(y * sy); yy < Math.ceil((y + h) * sy); yy++) for (let xx = Math.floor(x * sx); xx < Math.ceil((x + w) * sx); xx++) sim.set(xx, yy, t); };
     if (preset === 'empty') return;
     if (preset === 'fire') { rect(40, 105, 160, 4, M.Stone); rect(65, 70, 110, 35, M.Wood); rect(95, 64, 40, 6, M.Lava); return; }
+    if (preset === 'boiler') {
+      // A sealed floor separates the fluids. No direct lava/water contact.
+      rect(55, 132, 130, 12, M.Glass);
+      rect(55, 45, 4, 87, M.Glass); rect(181, 45, 4, 87, M.Glass);
+      rect(59, 112, 122, 20, M.Lava);
+      // Keep the membrane and water film thickness fixed in cells at each resolution.
+      const floor = Math.floor(112 * sy) - 1;
+      for (let x = Math.floor(59 * sx); x < Math.ceil(181 * sx); x++) {
+        sim.set(x, floor, M.Glass);
+        for (let y = floor - 6; y < floor; y++) sim.set(x, y, M.Water);
+      }
+      rect(55, 44, 130, 2, M.Glass);
+      return;
+    }
     if (preset === 'water') { rect(50, 110, 140, 5, M.Stone); rect(50, 55, 4, 55, M.Stone); rect(186, 55, 4, 55, M.Stone); rect(54, 90, 132, 20, M.Water); rect(95, 42, 45, 12, M.Lava); return; }
     if (preset === 'fracture') { rect(110, 110, 20, 34, M.Stone); rect(118, 75, 4, 35, M.Wood); rect(75, 70, 90, 5, M.Wood); rect(95, 58, 5, 10, M.Acid); return; }
     if (preset === 'float') { rect(20, 140, 200, 4, M.Stone); rect(20, 62, 4, 78, M.Stone); rect(216, 62, 4, 78, M.Stone); rect(24, 90, 192, 50, M.Water); rect(55, 65, 24, 12, M.Wood); rect(105, 62, 20, 16, M.Ice); rect(160, 65, 16, 16, M.Glass); return; }
@@ -70,8 +84,8 @@ export function loadScene(sim: Simulation, preset: string) {
           // Keep the lowest tip inside the crown so grass connects around it.
           woodLine(120, y + 2, 120 + reach * .66, y + (y === 117 ? 6 : 9), 1);
       }
-      // A small persistent ember bed heats only the left root/lowest bough.
-      if (preset === 'burn-tree') { rect(108, 132, 8, 4, M.Stone); rect(108, 129, 1, 3, M.Stone); rect(115, 129, 1, 3, M.Stone); rect(110, 130, 4, 2, M.Lava); }
+      // A finite lava bed heats only the left root/lowest bough.
+      if (preset === 'burn-tree') { rect(92, 132, 26, 4, M.Stone); rect(92, 126, 1, 6, M.Stone); rect(117, 126, 1, 6, M.Stone); rect(93, 127, 24, 5, M.Lava); }
       return;
     }
     for (let x = 0; x < sim.width; x++) {

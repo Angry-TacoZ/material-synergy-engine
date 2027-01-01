@@ -14,7 +14,7 @@ export type Combustion = {
 };
 export type MaterialDefinition = {
   key: string; name: string; state: State; density: number;
-  thermal: { initialTemperature: number; capacity: number; conductivity: number; airTransfer: number; source?: boolean;
+  thermal: { initialTemperature: number; capacity: number; conductivity: number; airTransfer: number; source?: boolean; radiates?: boolean; expansion?: number;
     flammability?: Transition; heatIgnition?: Transition & { point: number; holdTicks: number }; phaseChange?: Transition & { point: number; heat: number } };
   lifetime?: Transition & { min: number; range: number; spawnAbove?: { chance: number; output: string } };
   motion?: { pauseChance?: number; stepEvery?: number; diagonalFirstChance?: number };
@@ -30,7 +30,14 @@ export type ReactionRule = {
   outputs: readonly { target: 'self' | 'neighbor' | 'empty-neighbor'; material: string | '$flammability' }[];
   counter?: string; stop?: boolean;
 };
-export type WorldConfig = { materials: readonly MaterialDefinition[]; reactions: readonly ReactionRule[]; counters?: readonly string[] };
+/** point is in model degrees (0 = 32 °F, 100 = 212 °F). One shared latent energy cost for both directions, in model units per cell. */
+export type PhaseBoundary = {
+  cold: string; hot: string; point: number; latentHeat: number;
+  heatingCounter?: string; coolingCounter?: string;
+  irreversible?: boolean; residue?: string;
+};
+export type PhaseStep = { output: number; residue?: number; point: number; latentHeat: number; counter?: string };
+export type WorldConfig = { dynamicHeat?: boolean; phases?: readonly PhaseBoundary[]; materials: readonly MaterialDefinition[]; reactions: readonly ReactionRule[]; counters?: readonly string[] };
 export type CompiledRule = Omit<ReactionRule, 'inputs' | 'outputs'> & { outputs: readonly { target: 'self' | 'neighbor' | 'empty-neighbor'; material: number }[] };
 
 /** Registry order assigns runtime IDs. Slot zero is the sole empty-space sentinel. */
@@ -47,8 +54,14 @@ export function compileConfig(input: WorldConfig) {
     if (!['Empty', 'Solid', 'Liquid', 'Gas', 'Powder'].includes(m.state)) throw new Error('Invalid material state');
     finite(m.density, 'density', id ? Number.MIN_VALUE : 0);
     if (!id && m.density !== 0) throw new Error('Empty-space density must be zero');
+    if (!m.thermal) throw new Error('Missing thermal settings for ' + m.key);
     finite(m.thermal.initialTemperature, 'temperature', -Infinity);
     finite(m.thermal.capacity, 'capacity', Number.MIN_VALUE); finite(m.thermal.conductivity, 'conductivity'); finite(m.thermal.airTransfer, 'air transfer');
+    if (m.thermal.expansion !== undefined) {
+      finite(m.thermal.expansion, 'expansion');
+      if (m.state !== 'Liquid') throw new Error('Thermal expansion requires a liquid');
+    }
+    if (m.thermal.radiates && m.thermal.source) throw new Error('Finite radiators cannot be fixed sources');
     if (m.thermal.phaseChange) { finite(m.thermal.phaseChange.point, 'phase point', -Infinity); finite(m.thermal.phaseChange.heat, 'phase heat', Number.MIN_VALUE); }
     if (m.thermal.heatIgnition) { finite(m.thermal.heatIgnition.point, 'ignition point', -Infinity); if (!Number.isInteger(m.thermal.heatIgnition.holdTicks) || m.thermal.heatIgnition.holdTicks < 1 || m.thermal.heatIgnition.holdTicks > 65535) throw new Error('Invalid ignition hold ticks'); }
     const burn = m.combustion;
@@ -92,6 +105,32 @@ export function compileConfig(input: WorldConfig) {
     if (burn.residue === m.key) throw new Error('Combustion residue must differ from fuel');
     if (burn.counter) counters.add(burn.counter);
   }
+  const phases = materials.map((): { up?: PhaseStep; down?: PhaseStep } => ({}));
+  const rank = { Empty: 0, Solid: 1, Powder: 1, Liquid: 2, Gas: 3 };
+  for (const boundary of config.phases ?? []) {
+    const { point, latentHeat, heatingCounter, coolingCounter, irreversible } = boundary;
+    const cold = materialId(boundary.cold), hot = materialId(boundary.hot);
+    finite(point, 'phase point', -Infinity);
+    finite(latentHeat, 'latent heat', Number.MIN_VALUE);
+    if (!cold || !hot || cold === hot || [cold, hot].some(id => materials[id].combustion || materials[id].thermal.source || materials[id].thermal.phaseChange))
+      throw new Error('Invalid phase participants');
+    if (rank[materials[cold].state] > rank[materials[hot].state])
+      throw new Error('Inverted phase states');
+    if (phases[cold].up || (!irreversible && phases[hot].down)) throw new Error('Ambiguous phase boundary');
+    if (irreversible && coolingCounter) throw new Error('Irreversible phase has no cooling counter');
+    const residue = boundary.residue === undefined ? undefined : materialId(boundary.residue);
+    if (residue !== undefined && (!irreversible || !residue || residue === cold || residue === hot))
+      throw new Error('Phase residue requires an irreversible transition and a separate material');
+    phases[cold].up = { output: hot, point, latentHeat, counter: heatingCounter, residue };
+    if (!irreversible) phases[hot].down = { output: cold, point, latentHeat, counter: coolingCounter };
+    if (heatingCounter) counters.add(heatingCounter);
+    if (coolingCounter) counters.add(coolingCounter);
+  }
+  for (const { up, down } of phases) {
+    if (up && phases[up.output].up && phases[up.output].up!.point <= up.point)
+      throw new Error('Heating thresholds must increase');
+    if (up && down && down.point >= up.point) throw new Error('Phase points must increase');
+  }
   const matches = (selector: Selector) => {
     if (Array.isArray(selector)) return selector.map(materialId);
     if (!selector || !('flammable' in selector) || selector.flammable !== true) throw new Error('Invalid reaction selector');
@@ -119,6 +158,7 @@ export function compileConfig(input: WorldConfig) {
   const actors = rules.map(neighbors => neighbors.some(list => list.length));
   // A caller can reuse or edit its source data without changing a running world.
   const freeze = (value: unknown): void => { if (value && typeof value === 'object' && !Object.isFrozen(value)) { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } };
-  freeze(materials); freeze(rules); freeze(actors);
-  return { materials, rules, actors, materialId, counters: Object.fromEntries([...counters].map(c => [c, 0])) as Record<string, number> };
+  freeze(phases); freeze(materials); freeze(rules); freeze(actors);
+  const dynamicHeat = Object.freeze(materials.map((m, id) => !!(config.dynamicHeat || phases[id].up || phases[id].down || m.thermal.radiates)));
+  return { materials, phases, dynamicHeat, rules, actors, materialId, counters: Object.fromEntries([...counters].map(c => [c, 0])) as Record<string, number> };
 }
