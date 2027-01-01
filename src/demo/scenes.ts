@@ -84,8 +84,8 @@ export function loadScene(sim: Simulation, preset: string) {
           // Keep the lowest tip inside the crown so grass connects around it.
           woodLine(120, y + 2, 120 + reach * .66, y + (y === 117 ? 6 : 9), 1);
       }
-      // A small persistent ember bed heats only the left root/lowest bough.
-      if (preset === 'burn-tree') { rect(108, 132, 8, 4, M.Stone); rect(108, 129, 1, 3, M.Stone); rect(115, 129, 1, 3, M.Stone); rect(110, 130, 4, 2, M.Lava); }
+      // A finite lava bed heats only the left root/lowest bough.
+      if (preset === 'burn-tree') { rect(92, 132, 26, 4, M.Stone); rect(92, 126, 1, 6, M.Stone); rect(117, 126, 1, 6, M.Stone); rect(93, 127, 24, 5, M.Lava); }
       return;
     }
     for (let x = 0; x < sim.width; x++) {

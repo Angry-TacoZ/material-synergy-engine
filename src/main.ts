@@ -100,7 +100,7 @@ async function updateStats() {
   const state = await sim.inspect(cursor.x, cursor.y);
   latestInspection = state;
   const counts = state.counts; el('particle-count').textContent = Object.values(counts).reduce((a, b) => a + b, 0).toLocaleString();
-  const events = [state.reactions.ignition && `Fuel ignited · ${state.reactions.ignition}`, state.reactions.boiling && `Water boiled · ${state.reactions.boiling}`,
+  const events = [state.reactions.ignition && `Fuel ignited · ${state.reactions.ignition}`, state.reactions.boiling && `Water or brine boiled · ${state.reactions.boiling}`,
     state.reactions.condensation && `Steam condensed · ${state.reactions.condensation}`,
     state.reactions.freezing && `Water froze · ${state.reactions.freezing}`,
     state.reactions.remelting && `Stone melted · ${state.reactions.remelting}`,
@@ -111,7 +111,7 @@ async function updateStats() {
   el('temperature-info').textContent = `${fahrenheit(state.temperature)} °F`;
   el('piece-info').textContent = body ? `${body.material} piece · ${body.cells.toLocaleString()} cells · ${body.mass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u${body.carriedMass > .001 ? ` · carrying ${body.carriedMass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u` : ''}` : 'Point at a solid to inspect its mass.';
   if (state.phase) {
-    const progress = `${materials[state.material].name} → ${state.phase.target} · ${Math.floor(state.phase.fraction * 100)}% of latent heat`;
+    const progress = `${materials[state.material].name} → ${state.phase.target} · ${Math.floor(state.phase.fraction * 100)}% of latent heat${state.phase.blocked ? ' · Waiting for space for residue' : ''}`;
     if (body) el('piece-info').textContent += ` · ${progress}`;
     else el('piece-info').textContent = progress;
   }

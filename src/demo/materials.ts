@@ -142,7 +142,7 @@ export const materials = [
       "initialTemperature": 1200,
       "capacity": 16,
       "conductivity": 0.12,
-      "airTransfer": 0.045,
+      "airTransfer": 0.12,
       radiates: true
     },
     "motion": {
@@ -505,7 +505,7 @@ const contactRules: ReactionRule[] = [
   { inputs: { self: ['salt'], neighbor: ['water'] }, outputs: [{ target: 'self', material: 'empty' }, { target: 'neighbor', material: 'saltwater' }], counter: 'dissolving', stop: true },
 ];
 export const labConfig: WorldConfig = {
-  materials, reactions: contactRules,
+  materials, reactions: contactRules, dynamicHeat: true,
   phases: [
     { cold: 'ice', hot: 'water', point: 0, latentHeat: 40, heatingCounter: 'melting', coolingCounter: 'freezing' },
     { cold: 'water', hot: 'steam', point: 100, latentHeat: 600, heatingCounter: 'boiling', coolingCounter: 'condensation' },

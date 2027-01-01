@@ -86,6 +86,7 @@ test('boiling separates salt only when there is room for both products', () => {
   const s = new Simulation(2, 1);
   s.fill(M.Saltwater); s.addHeat(0, 0, 1020);
   assert.equal(s.getCell(0), M.Saltwater);
+  assert.equal(s.phaseProgressAt(0, 0)?.blocked, true);
   s.set(1, 0, M.Empty); s.addHeat(0, 0, 0);
   assert.equal(s.getCell(0), M.Steam); assert.equal(s.getCell(1), M.Salt);
 });
@@ -112,4 +113,97 @@ test('invalid boundaries, inputs and incompatible settings fail early', () => {
   const s = new Engine(experiment(), 1, 1);
   assert.equal(s.addHeat(0, 0, 1), false);
   assert.throws(() => s.addHeat(0, 0, NaN), RangeError);
+});
+
+test('multiple air receivers share only the energy lost by one finite emitter', () => {
+  for (const receivers of [1, 6, 30]) {
+    const c = experiment();
+    c.phases = [];
+    Object.assign(c.materials[1].thermal, { initialTemperature: 1200, capacity: 16, radiates: true, airTransfer: .045, conductivity: 0 });
+    Object.assign(c.materials[4].thermal, { airTransfer: .16, conductivity: 0 });
+    const s = new Engine(c, 32, 2);
+    s.set(0, 1, 1);
+    for (let x = 2; x < receivers + 2; x++) s.set(x, 1, 4);
+    for (let n = 0; n < 100; n++) {
+      step(s, 3);
+      const gained = s.temperature.slice(34).reduce((sum, t) => sum + 10 * t, 0);
+      assert.ok(gained > 0 && gained <= 16 * (1200 - s.temperature[32]) + .05);
+    }
+  }
+});
+
+test('dissolving salt carries partial boiling energy into the hotter brine boundary', () => {
+  const s = new Simulation(2, 1);
+  s.set(0, 0, M.Salt); s.set(1, 0, M.Water);
+  s.addHeat(1, 0, 700); s.step();
+  assert.equal(s.getCell(1), M.Saltwater);
+  assert.equal(s.temperature[1], 105);
+  assert.equal(s.latentEnergyAt(1, 0), 280);
+  s.addHeat(1, 0, 320);
+  assert.equal(s.getCell(1), M.Steam);
+});
+
+test('falling solid releases stored heat into debris with a different capacity', () => {
+  const c = experiment();
+  c.materials[4].collision = { hard: true };
+  c.materials[1].failure = { impact: { minRelativeSpeed: .5, output: 'block', counter: 'break' } };
+  c.materials[1].thermal.conductivity = 0;
+  const s = new Engine(c, 1, 40);
+  s.set(0, 39, 4); s.set(0, 2, 1); s.addHeat(0, 2, 30);
+  assert.equal(s.latentEnergyAt(0, 2), 10);
+  for (let t = 0; t < 100 && !s.reactions.break; t++) s.step();
+  assert.equal(s.reactions.break, 1);
+  assert.equal(s.temperature[38], 3);
+});
+
+test('signed heat melts a legacy cell immediately without any sources', () => {
+  const c = experiment(); c.phases = [];
+  c.materials[1].thermal.phaseChange = { point: 0, heat: 40, output: 'X-liquid', counter: 'melted' };
+  const s = new Engine(c, 1, 1); s.fill(1);
+  s.addHeat(0, 0, 30); assert.equal(s.latentEnergyAt(0, 0), 30);
+  s.addHeat(0, 0, 70); assert.equal(s.getCell(0), 2);
+  step(s, 20); assert.equal(s.reactions.melted, 1);
+  assert.equal(s.temperature[0], 15);
+});
+
+test('unused boundaries leave legacy contact and air rates unchanged', () => {
+  const run = (enabled: boolean) => {
+    const c = experiment(); c.phases = enabled ? [c.phases![1]] : [];
+    Object.assign(c.materials[1].thermal, { source: true, initialTemperature: 600, conductivity: 1 });
+    Object.assign(c.materials[4].thermal, { capacity: 2, airTransfer: .6, conductivity: 1 });
+    const s = new Engine(c, 2, 1); s.set(0, 0, 1); s.set(1, 0, 4);
+    step(s, 9); return s.temperature[1];
+  };
+  assert.equal(run(true), run(false));
+});
+
+test('combustion, inverted phases and absent thermal settings give configuration errors', () => {
+  const c = structuredClone(labConfig);
+  c.phases = [{ cold: 'wood', hot: 'steam', point: 100, latentHeat: 40 }];
+  assert.throws(() => new Engine(c), /participants/);
+  c.phases = [{ cold: 'steam', hot: 'water', point: 100, latentHeat: 40 }];
+  assert.throws(() => new Engine(c), /Inverted/);
+  Reflect.deleteProperty(c.materials[M.Water], 'thermal');
+  assert.throws(() => new Engine(c), /Missing thermal/);
+});
+
+test('a loaded support transfers pending fusion heat into fractured rubble', () => {
+  const c = structuredClone(labConfig);
+  c.phases = [...c.phases!, { cold: 'concrete', hot: 'lava', point: 10, latentHeat: 100, irreversible: true }];
+  for (const type of [M.Concrete, M.Rubble]) {
+    Object.assign(c.materials[type].thermal, { conductivity: 0, airTransfer: 0 });
+  }
+  const s = new Engine(c, 80, 80);
+  for (let x = 0; x < 80; x++) s.set(x, 79, M.Glass);
+  for (let y = 35; y < 79; y++) {
+    for (let x = y < 40 ? 10 : 35; x < (y < 40 ? 60 : 36); x++) {
+      s.set(x, y, M.Concrete);
+      s.addHeat(x, y, 50);
+    }
+  }
+  assert.ok(s.latentEnergyAt(35, 60) > 0);
+  for (let t = 0; t < 120 && !s.reactions.fracture; t++) s.step();
+  assert.ok(s.counts().Rubble > 0);
+  for (let i = 0; i < s.temperature.length; i++) if (s.getCell(i) === M.Rubble)
+    assert.equal(s.temperature[i] * c.materials[M.Rubble].thermal.capacity, 50);
 });

@@ -11,7 +11,8 @@ export class ThermalField {
   private next: Float32Array;
   private sources: Float32Array;
   private active = false;
-  constructor(width: number, height: number) {
+  budget = 0;
+  constructor(width: number, height: number, private finite = false) {
     this.width = Math.ceil(width / HEAT_CELL); this.height = Math.ceil(height / HEAT_CELL);
     this.heat = new Float32Array(this.width * this.height);
     this.next = new Float32Array(this.heat.length); this.sources = new Float32Array(this.heat.length);
@@ -20,16 +21,18 @@ export class ThermalField {
   clear() { this.heat.fill(0); this.next.fill(0); this.sources.fill(0); this.active = false; }
   at(x: number, y: number) { return this.heat[Math.floor(y / HEAT_CELL) * this.width + Math.floor(x / HEAT_CELL)]; }
   update(cells: Uint8Array, temperatures: Float32Array, width: number, materials: readonly MaterialDefinition[], burning?: Float32Array): boolean {
+    this.budget = 0;
     if (!this.active) return false;
     let hasRadiator = false;
     this.sources.fill(0);
     for (let i = 0; i < cells.length; i++) {
       const thermal = materials[cells[i]].thermal;
-      if (!thermal.source && !thermal.radiates && !burning?.[i]) continue;
+      if (this.finite ? !thermal.radiates : !thermal.source && !burning?.[i]) continue;
       if (thermal.radiates) hasRadiator = true;
       // Enclosed hot fluid transfers heat through its container, never directly into the air.
       if (thermal.radiates && (i % width === 0 || cells[i - 1]) && (i % width === width - 1 || cells[i + 1])
           && (i < width || cells[i - width]) && (i >= cells.length - width || cells[i + width])) continue;
+      if (this.finite) this.budget += Math.min(thermal.airTransfer, thermal.capacity / 4) * Math.max(0, temperatures[i]);
       const bin = Math.floor(Math.floor(i / width) / HEAT_CELL) * this.width + Math.floor((i % width) / HEAT_CELL);
       this.sources[bin] = Math.max(this.sources[bin], temperatures[i]);
     }
