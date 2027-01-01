@@ -143,9 +143,6 @@ export const materials = [
       "conductivity": 0.12,
       "airTransfer": 0.16,
       "source": true
-    },
-    "motion": {
-      "stepEvery": 3
     }
   },
   {
@@ -169,7 +166,7 @@ export const materials = [
       "source": true
     },
     "lifetime": { "min": 28, "range": 28, "output": "empty" },
-    "motion": { "pauseChance": .3, "diagonalFirstChance": .65 }
+    "motion": { "diagonalFirstChance": .65 }
   },
   {
     "name": "Oil",
@@ -248,7 +245,6 @@ export const materials = [
       "output": "water"
     },
     "motion": {
-      "pauseChance": 0.25,
       "diagonalFirstChance": 0.6
     }
   },
@@ -517,4 +513,4 @@ const contactRules: ReactionRule[] = [
   { inputs: { self: ['fire'], neighbor: ['water','saltwater'] }, outputs: [{ target: 'self', material: 'smoke' }, { target: 'neighbor', material: 'steam' }], stop: true },
   { inputs: { self: ['salt'], neighbor: ['water'] }, outputs: [{ target: 'self', material: 'empty' }, { target: 'neighbor', material: 'saltwater' }], counter: 'dissolving', stop: true },
 ];
-export const labConfig: WorldConfig = { materials, reactions: contactRules, counters: ['ignition','cooling','melting','glass','dissolving','erosion','fracture','shattering'] };
+export const labConfig: WorldConfig = { world: {}, materials, reactions: contactRules, counters: ['ignition','cooling','melting','glass','dissolving','erosion','fracture','shattering'] };

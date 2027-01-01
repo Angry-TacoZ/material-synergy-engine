@@ -2,6 +2,37 @@
 
 A reusable 2D material engine with a Particle Lab test harness built with Phaser, TypeScript, and Vite. Paint 20 materials and explore qualitative reactions: lava ignites wood and oil, water cools lava into stone and steam, heat melts ice and turns sand into glass, salt dissolves into water, and acid erodes exposed solids.
 
+## World settings and measurements
+
+Open **Gravity & units** in Particle Lab. Choose zero, Moon, Mars, Earth or twice Earth gravity, or enter a downward acceleration from 0 to 100 m/s² and select **Apply**. These presets change gravity alone. They leave the atmosphere unchanged. Pause and step to compare falls at fixed times. Clear resets matter, velocities and cumulative accounting while retaining the selected world settings. Reload to restore defaults.
+
+US Customary starts with Fahrenheit. Metric and Scientific (SI) use Celsius and kelvin. Individual display choices are session-only and never change the physics. Coordinates count from the top left with positive x right, y down and z into the scene. The solver is still one 2D slice. Each occupied cell represents a volume of edge squared times thickness. Camera zoom does not set physical size.
+
+```ts
+import { Simulation } from './src/engine';
+import { labConfig } from './src/demo/materials';
+
+const sim = new Simulation({ ...labConfig, world: {
+  cellSizeM: 0.05, thicknessM: 0.02, gravityMps2: 3.71,
+  ambientK: 293.15, pressurePa: 101325,
+}}, 64, 96);
+sim.set(32, 5, sim.materialId('sand'));
+sim.step();
+sim.setGravity(0); // retains momentum
+const center = sim.world.centerM(32, 5);
+const snapshot = sim.accounting();
+```
+
+- Use `world: {}` for the new defaults. At 60 fixed ticks/s the edge is 9.81 / (60² × 0.06) meters (about 4.54 cm). Thickness defaults to one edge. This preserves the old solid acceleration at Earth gravity. Scale is configurable, with no claim of calibration across resolutions.
+- Configurations omitting `world` retain historical motion for recorded replays. Calling `setGravity` opts them into physical motion. Prior cell swaps have no recorded velocity to restore. The new mode integrates vertical acceleration and checks each traversed cell for collisions. Gas buoyancy uses approximate dry air density from pressure / (287.05 × ambientK). Set pressure to zero for vacuum. Pressure is a background condition, not a fluid pressure solver. Custom movement delays still affect cell updates.
+- Gravity also affects displacement forces, tipping and structural demand. Contact rules, lateral flow, drag, chemistry and strength thresholds remain approximations. Zero gravity removes weight. Existing velocity, reactions, contact and gas lifetimes may still change the scene. Only downward gravity is supported.
+- `accounting()` scans current cell mass in kg, net mass edited in, and gas exported at the top since the last clear. The residual equals current minus net edits plus exports. Internal changes are deliberately visible, including fuel loss, expired gases, and the salt reaction. Floating point noise below one part per billion of current mass is suppressed only in the display.
+- Potential energy uses cell centers above the floor. `gravityChangeJ` accumulates the change in potential energy from editing the field at fixed positions. Vertical momentum and kinetic energy exclude rotation, lateral motion and subcell position changes. Whole-world vertical totals are null for historical motion. Existing body APIs keep model masses and velocities for compatibility.
+- `temperatureKAt` returns kelvin. Existing temperature and material fields retain Celsius-like values. Thermal inventory uses heat capacity times temperature relative to 0 °C plus stored melt heat. Thermal joules stay null unless the caller provides a calibrated `joulesPerHeatUnit`. The model excludes energy in the ambient field and chemical reservoirs.
+- For a system with a defined boundary, `balance(before, after, netInput)` returns unexplained kg, momentum on three axes in kg·m/s, and joules. Supply signed external transfers including impulses and work. A zero residual only validates the terms included. The lab cannot certify total momentum or energy conservation.
+
+Run `node --import tsx --test tests/physical.test.ts` for reference calculations, vacuum drops, live field changes, buoyancy, collisions and accounting. Run `npm run verify` for the full suite and production build.
+
 ## Engine configuration
 
 Games import `Simulation` and config types from `src/engine/index.ts`. The core has no Phaser, DOM, demo scenes, default material IDs, or built-in material names. Particle Lab definitions and reaction data live in `src/demo/materials.ts`; presets live in `src/demo/scenes.ts`. `src/simulation.ts` is the lab's compatibility adapter.
@@ -79,11 +110,11 @@ Try **Burn a tree** for a repeatable localized ignition at a contained ember bed
 
 Try **Heat across a gap**: glass walls keep lava away from the ice. The nearby block melts from its exposed edges while the distant block stays cold. Try **Ignite across a gap** to compare grass and wood heated without contact. Point the brush at air or matter to inspect temperature. Clear resets particles, temperature, and residual heat.
 
-Thermal updates run at 20 Hz alongside 60 Hz particle motion, using an 8-pixel field with diffusion/cooling. Particle Lab displays temperatures in Fahrenheit; the internal values remain on the original Celsius-like model scale, so reaction thresholds and replays are unchanged. Capacities and phase-change heat are authored game parameters. Ambient is fixed at 0 model degrees (shown as 32 °F), lava/fire act as sustained heat sources, and material heating currently adds non-contact ice melting. Heat does not model physical radiation occlusion, convection, calibrated conduction, or energy conservation.
+Thermal updates run at 20 Hz alongside 60 Hz particle motion, using an 8-pixel field with diffusion/cooling. Particle Lab defaults to Fahrenheit; the internal values remain on the original Celsius-like model scale, so reaction thresholds and replays are unchanged. Capacities and phase-change heat are authored game parameters. Ambient defaults to 0 model degrees (shown as 32 °F), lava/fire act as sustained heat sources, and material heating currently adds non-contact ice melting. Heat does not model physical radiation occlusion, convection, calibrated conduction, or energy conservation.
 
 ## Density and mass
 
-Every material has a representative model density. Each equal-volume cell has mass `density / 1000` in model units: one water cell equals 1 u. Connected solid mass is the sum of its cells, and changes when cells are added, erased, burned, melted, or eroded. The inspector shows density, mass per cell, and the mass of the solid under the brush. Try **Sink or float** to compare wood, ice, and glass in water.
+Every material has a representative model density. Each equal-volume cell has mass `density / 1000` in model units: one water cell equals 1 u. Connected solid mass is the sum of its cells, and changes when cells are added, erased, burned, melted, or eroded. The inspector converts density, initial cell mass and solid mass to the selected display units. Try **Sink or float** to compare wood, ice, and glass in water.
 
 Heavier liquids settle beneath lighter liquids. Wood and ice float partially submerged; stone and glass sink. All solid masses share the same free-fall acceleration. Displaced-liquid mass provides buoyancy, fluid drag slows motion, and supported cargo contributes to a piece's load. Small loads can rise with a wooden raft; sufficiently heavy loads sink it. Body weight and downward momentum determine whether a piece can nudge loose powder sideways. Collision and movement preserve particle counts; cleared scenes reset momentum.
 

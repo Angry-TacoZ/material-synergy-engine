@@ -60,7 +60,7 @@ test('cell reads are immutable and controlled writes keep the occupied index syn
   sim.set(16, 2, M.Sand);
   assert.equal(sim.cells[80], M.Sand);
   assertIgnitionIndex(sim);
-  sim.step();
+  for (let t = 0; t < 6; t++) sim.step();
   assert.equal(sim.cells[112], M.Sand, 'controlled placement is discovered by the occupied-cell index');
   assertIgnitionIndex(sim);
 });
@@ -71,7 +71,7 @@ test('copyCellsTo does not expose its private backing array to caller overrides'
   sim.copyCellsTo(target);
   assert.equal(target[80], M.Sand, 'the caller-owned buffer receives a copy');
   assert.equal(target.capturedSource, undefined, 'the target override cannot capture private cell storage');
-  sim.step();
+  for (let t = 0; t < 6; t++) sim.step();
   assert.equal(sim.cells[112], M.Sand, 'copying does not corrupt the occupied-cell index');
   assertIgnitionIndex(sim);
 });

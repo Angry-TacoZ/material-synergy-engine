@@ -37,7 +37,9 @@ test('water extinguishes fire and oil ignites', () => {
   for (let i = 0; i < 180; i++) s.step(); assert.ok(s.reactions.ignition > 0);
 });
 test('water settles below oil, and trapped steam condenses', () => {
-  const s = new Simulation(5, 5); s.set(2, 3, M.Water); s.set(2, 4, M.Oil); s.step(); assert.equal(s.cells[4 * 5 + 2], M.Water);
+  const s = new Simulation(5, 5); s.set(2, 3, M.Water); s.set(2, 4, M.Oil);
+  for (let i = 0; i < 6; i++) s.step();
+  assert.equal(s.cells[4 * 5 + 2], M.Water);
   s.clear(); s.fill(M.Stone); s.set(2, 2, M.Steam); s.life[2 * 5 + 2] = 1; s.step(); assert.equal(s.cells[2 * 5 + 2], M.Water);
 });
 
@@ -55,8 +57,10 @@ test('steam rises and disperses without disappearing inside the workspace', () =
 });
 test('powders and solids fall, painting preserves matter, erasing clears', () => {
   const s = new Simulation(20, 20); s.set(3, 4, M.Sand); s.set(10, 10, M.Stone); s.step();
+  assert.equal(s.cells[4 * 20 + 3], M.Sand, 'first tick moves less than a cell');
+  for (let i = 0; i < 5; i++) s.step();
   assert.equal(s.cells[5 * 20 + 3], M.Sand);
-  for (let i = 0; i < 5; i++) s.step(); assert.equal(s.cells[11 * 20 + 10], M.Stone);
+  assert.equal(s.cells[11 * 20 + 10], M.Stone);
   s.paint(10, 11, 2, M.Water); assert.equal(s.cells[11 * 20 + 10], M.Stone); s.paint(10, 11, 2, M.Empty); assert.equal(s.cells[11 * 20 + 10], 0);
 });
 test('seeded simulation is reproducible and remains in bounds', () => {

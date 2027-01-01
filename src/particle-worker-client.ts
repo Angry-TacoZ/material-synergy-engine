@@ -331,6 +331,9 @@ export class ParticleWorkerClient {
   load(preset: string) { return this.enqueue<void>(id => ({ type: 'scene', id, preset })); }
   clear() { return this.enqueue<void>(id => ({ type: 'clear', id })); }
   setPaused(paused: boolean) { this.enqueueVoid(id => ({ type: 'pause', id, paused })); }
+  setGravity(gravityMps2: number) {
+    return this.enqueue<void>(id => ({ type: 'gravity', id, gravityMps2 }));
+  }
   setSpeed(speed: number) { this.enqueueVoid(id => ({ type: 'speed', id, speed })); }
   step() { return this.enqueue<void>(id => ({ type: 'step', id })); }
   advanceTime(milliseconds: number) { return this.enqueue<void>(id => ({ type: 'advance', id, milliseconds })); }

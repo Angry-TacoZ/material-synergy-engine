@@ -1,6 +1,7 @@
-import type { BodyInfo } from './simulation';
+import type { Simulation, BodyInfo } from './simulation';
 
 export type ParticleInspection = {
+  accounting: ReturnType<Simulation['accounting']> | null;
   ticks: number;
   counts: Record<string, number>;
   reactions: Record<string, number>;
@@ -31,6 +32,7 @@ export type ParticleWorkerCommand =
   | { type: 'scene'; id: number; preset: string }
   | { type: 'clear'; id: number }
   | { type: 'pause'; id: number; paused: boolean }
+  | { type: 'gravity'; id: number; gravityMps2: number }
   | { type: 'speed'; id: number; speed: number }
   | { type: 'step'; id: number }
   | { type: 'advance'; id: number; milliseconds: number }
