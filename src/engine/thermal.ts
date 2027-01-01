@@ -11,21 +11,21 @@ export class ThermalField {
   private next: Float32Array;
   private sources: Float32Array;
   private active = false;
-  constructor(width: number, height: number) {
+  constructor(width: number, height: number, private readonly ambient = 0) {
     this.width = Math.ceil(width / HEAT_CELL); this.height = Math.ceil(height / HEAT_CELL);
     this.heat = new Float32Array(this.width * this.height);
     this.next = new Float32Array(this.heat.length); this.sources = new Float32Array(this.heat.length);
   }
   wake() { this.active = true; }
   clear() { this.heat.fill(0); this.next.fill(0); this.sources.fill(0); this.active = false; }
-  at(x: number, y: number) { return this.heat[Math.floor(y / HEAT_CELL) * this.width + Math.floor(x / HEAT_CELL)]; }
+  at(x: number, y: number) { return this.ambient + this.heat[Math.floor(y / HEAT_CELL) * this.width + Math.floor(x / HEAT_CELL)]; }
   update(cells: Uint8Array, temperatures: Float32Array, width: number, materials: readonly MaterialDefinition[], burning?: Float32Array): boolean {
-    if (!this.active) return false;
+    if (!this.active) return this.ambient !== 0;
     this.sources.fill(0);
     for (let i = 0; i < cells.length; i++) {
       if (!materials[cells[i]].thermal.source && !burning?.[i]) continue;
       const bin = Math.floor(Math.floor(i / width) / HEAT_CELL) * this.width + Math.floor((i % width) / HEAT_CELL);
-      this.sources[bin] = Math.max(this.sources[bin], temperatures[i]);
+      this.sources[bin] = Math.max(this.sources[bin], temperatures[i] - this.ambient);
     }
     let peak = 0;
     for (let pass = 0; pass < 4; pass++) {
@@ -38,7 +38,7 @@ export class ThermalField {
       }
       [this.heat, this.next] = [this.next, this.heat];
     }
-    if (peak < .01) { this.clear(); return false; }
+    if (peak < .01) { this.clear(); return this.ambient !== 0; }
     return true;
   }
 }

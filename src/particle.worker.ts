@@ -1,8 +1,9 @@
+import { TICKS_PER_SECOND } from './engine/physical';
 import { Simulation, M } from './simulation';
 import { MaterialRenderer } from './rendering';
 import type { ParticleInspection, ParticleWorkerCommand, ParticleWorkerMessage } from './particle-worker-protocol';
 
-const WIDTH = 960, HEIGHT = 576, TICK_MS = 1000 / 60;
+const WIDTH = 960, HEIGHT = 576, TICK_MS = 1000 / TICKS_PER_SECOND;
 const scope = self as unknown as {
   addEventListener(type: 'message', callback: (event: MessageEvent<ParticleWorkerCommand>) => void): void;
   postMessage(message: ParticleWorkerMessage, transfer?: Transferable[]): void;
@@ -61,6 +62,7 @@ function render() {
 function inspection(x: number, y: number): ParticleInspection {
   return {
     ticks: sim.ticks,
+    accounting: sim.accounting(),
     counts: sim.counts(),
     reactions: { ...sim.reactions },
     bodies: sim.bodySummaries(),
@@ -100,6 +102,10 @@ scope.addEventListener('message', event => {
       case 'pause':
         paused = command.paused;
         if (paused) accumulator = 0;
+        acknowledge(command.id);
+        break;
+      case 'gravity':
+        sim.setGravity(command.gravityMps2);
         acknowledge(command.id);
         break;
       case 'speed':

@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { materials, M } from './simulation';
+import { convert, format, presets, scales, type Quantity, type Units } from './demo/units';
+import { physicalWorld, TICKS_PER_SECOND, CELSIUS_ZERO_K } from './engine/physical';
+import { materials, M, labConfig } from './simulation';
 import { ParticleWorkerClient } from './particle-worker-client';
 import type { ParticleInspection } from './particle-worker-protocol';
 import { registerParticleWorkerPagehideCleanup } from './particle-worker-lifecycle';
@@ -7,9 +9,13 @@ import { panBy, screenToWorld, zoomAt, type Point, type Viewport } from './demo/
 import './style.css';
 
 const CELL_SIZE = 1;
-const fahrenheit = (celsius: number) => Math.round(celsius * 9 / 5 + 32);
+const world = physicalWorld(labConfig.world);
+let units: Units = { ...presets['US Customary'] };
+const show = (value: number, quantity: Quantity) => format(value, quantity, units);
+const temperature = (celsius: number) => show(celsius + CELSIUS_ZERO_K, 'Temperature');
+const bodyMass = (mass: number) => show(mass * 1000 * world.volumeM3, 'Mass');
 const sim = new ParticleWorkerClient();
-let latestInspection: ParticleInspection = { ticks: 0, counts: {}, reactions: {}, bodies: [], body: null, temperature: 0, strength: null, material: M.Empty };
+let latestInspection: ParticleInspection = { accounting: null, ticks: 0, counts: {}, reactions: {}, bodies: [], body: null, temperature: 0, strength: null, material: M.Empty };
 let selected = M.Sand, brush = 16, paused = false, speed = 1, erasing = false, panning = false;
 let workerFailureReported = false;
 let cursor = { x: 120, y: 50 }, keyboardCursor = false;
@@ -21,12 +27,70 @@ app.innerHTML = `
     <div class="lab">
       <aside class="palette"><div class="panel-title">Materials <span>14</span></div><label class="search"><span>⌕</span><input id="search" type="search" placeholder="Find a material" aria-label="Find a material"></label><div class="filters" role="group" aria-label="Material categories"><button class="active" data-filter="All">All</button><button data-filter="Solids">Solids</button><button data-filter="Liquids">Liquids</button><button data-filter="Other">Other</button></div><div id="materials"></div><div class="palette-foot">Pick a material.<br>Paint something unexpected.</div></aside>
       <section class="world"><div class="world-toolbar"><div class="world-label"><span>◈</span> <span class="world-name">Workspace</span> <span class="dimensions">240 × 144</span></div><div class="toolbar-actions"><button id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button><button id="zoom-reset" aria-label="Reset zoom" title="Reset zoom">100%</button><button id="zoom-in" aria-label="Zoom in" title="Zoom in">＋</button><button id="pause" aria-label="Pause simulation">Ⅱ <span>Pause</span></button><button id="step" title="Advance one simulation tick">↦ <span>Step</span></button><button id="fullscreen" aria-label="Toggle fullscreen">⛶</button></div></div><div id="game" tabindex="0" role="application" aria-label="Particle workspace. Drag to paint, or choose Pan to move a zoomed view. Mouse wheel or Zoom buttons change magnification. Arrow keys move brush; Enter paints. Space pauses."></div><div class="world-bottom"><span><i class="tiny-dot"></i> <span id="particle-count">0</span> particles</span><span id="hover-material">Move your brush to explore</span><span id="fps">60 FPS</span></div><div class="brush-tools"><div class="tool-switch"><button id="paint" class="active" aria-pressed="true">✎ Paint</button><button id="erase" aria-pressed="false">▱ Erase</button><button id="pan" aria-pressed="false">✥ Pan</button></div><label class="brush-size">Brush <input id="brush" type="range" min="1" max="28" value="8"><output id="brush-value">8</output></label><label class="speed-label">Speed <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label><button id="clear">Clear</button></div><div class="examples"><span>TRY A SCENE</span><button data-scene="landscape">Little world <span>↗</span></button><button data-scene="fire">Lava & wood <span>↗</span></button><button data-scene="water">Cooling lava <span>↗</span></button><button data-scene="empty">Blank canvas <span>＋</span></button></div></section>
-      <aside class="inspector"><div class="eyebrow">UNDER THE MICROSCOPE</div><div id="material-detail"></div><div class="tip"><span>↗</span><div><strong>Start a chain reaction</strong><p>Build with wood, add lava above it, and watch the fire spread.</p></div></div><div class="reaction-log"><div class="panel-title">Observed reactions</div><div id="reactions">Your experiments will appear here.</div></div></aside>
+      <aside class="inspector"><div class="eyebrow">UNDER THE MICROSCOPE<button id="units-open" aria-haspopup="dialog">Gravity &amp; units</button></div><div id="material-detail"></div><div class="tip"><span>↗</span><div><strong>Start a chain reaction</strong><p>Build with wood, add lava above it, and watch the fire spread.</p></div></div><div class="reaction-log"><div class="panel-title">Observed reactions</div><div id="reactions">Your experiments will appear here.</div></div></aside>
     </div>
     <footer><span><kbd>Drag</kbd> paint <span class="separator">/</span> <kbd>Right click</kbd> erase <span class="separator">/</span> <kbd>Wheel</kbd> or <kbd>＋</kbd><kbd>−</kbd> zoom <span class="separator">/</span> <kbd>Pan</kbd> drag view <span class="separator">/</span> <kbd>Space</kbd> pause <span class="separator">/</span> <kbd>[</kbd> <kbd>]</kbd> brush</span><span>Simplified material behavior, made for exploration.</span></footer>
-  </main>`;
+  </main>
+  <dialog id="units-dialog" aria-labelledby="units-heading">
+    <form method="dialog"><h2 id="units-heading">Gravity &amp; units</h2><button>Done</button></form>
+    <form id="gravity-controls">
+      <label>Gravity (m/s²)<input id="gravity" type="number" min="0" max="100" step="any" required value="${world.gravityMps2}"></label>
+      <button>Apply</button>
+    </form>
+    <div id="gravity-presets">
+      <button data-gravity="0">Zero</button><button data-gravity="1.62">Moon</button>
+      <button data-gravity="3.71">Mars</button><button data-gravity="9.81">Earth</button>
+      <button data-gravity="19.62">2× Earth</button>
+    </div>
+    <label>Display preset<select id="preset"></select></label>
+    <div id="unit-options"></div>
+    <h3>World measurements</h3><dl id="measurements"></dl>
+    <p>Mass difference compares current mass with edits minus escaped gas. Reactions can change mass. Changing gravity alters potential energy without changing velocity. Energy covers gravity and vertical motion only. Air density uses ambient pressure and temperature.</p>
+  </dialog>`;
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const dialog = el<HTMLDialogElement>('units-dialog');
+const gravity = el<HTMLInputElement>('gravity');
+const controls = el<HTMLFormElement>('gravity-controls');
+controls.onsubmit = event => {
+  event.preventDefault();
+  void sim.setGravity(gravity.valueAsNumber).then(updateStats).catch(reportWorkerError);
+};
+document.querySelectorAll<HTMLButtonElement>('[data-gravity]').forEach(button => {
+  button.onclick = () => {
+    gravity.value = button.dataset.gravity!;
+    controls.requestSubmit();
+  };
+});
+const preset = el<HTMLSelectElement>('preset');
+const quantities = Object.keys(scales) as Quantity[];
+for (const name of Object.keys(presets)) preset.add(new Option(name, name));
+const custom = new Option('Custom', 'custom');
+custom.disabled = true;
+preset.add(custom);
+function buildOptions() {
+  el('unit-options').replaceChildren();
+  for (const quantity of quantities) {
+    const label = document.createElement('label');
+    label.textContent = quantity;
+    const select = document.createElement('select');
+    for (const unit of Object.keys(scales[quantity])) select.add(new Option(unit, unit));
+    select.value = units[quantity];
+    select.onchange = () => {
+      units = { ...units, [quantity]: select.value };
+      preset.value = 'custom';
+      detail();
+    };
+    label.append(select);
+    el('unit-options').append(label);
+  }
+}
+preset.onchange = () => {
+  units = { ...presets[preset.value as keyof typeof presets] };
+  buildOptions();
+  detail();
+};
+el('units-open').onclick = () => { buildOptions(); gravity.value = String(latestInspection.accounting?.gravityMps2 ?? world.gravityMps2); dialog.showModal(); displayReadings(latestInspection); };
 document.querySelector('.dimensions')!.textContent = `${sim.width} × ${sim.height}`;
 document.querySelector('.palette .panel-title > span')!.textContent = String(materials.length - 1);
 el<HTMLInputElement>('brush').max = '56'; el<HTMLInputElement>('brush').value = String(brush); el('brush-value').textContent = String(brush);
@@ -48,10 +112,11 @@ function palette() {
 }
 function detail() {
   const m = materials[selected];
-  el('material-detail').innerHTML = `<div class="specimen" style="--material:${m.color}"><div class="pixel-cluster"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>${m.formula}</span></div><div class="material-heading"><h2>${m.name}</h2><span>${m.state}</span></div><p class="description">${m.description}</p><div class="eyebrow reaction-title">WHAT HAPPENS</div><ul class="reaction-list">${m.reactions.map(r => `<li>${r}</li>`).join('')}</ul>`;
+  el('material-detail').innerHTML = `<div class="specimen" style="--material:${m.color}"><div class="pixel-cluster"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>${m.formula}</span></div><div class="material-heading"><h2>${m.name}</h2><span>${m.state}</span></div><p class="description">${m.description}</p><div class="eyebrow reaction-title">WHAT HAPPENS</div><ul class="reaction-list">${m.reactions.map(r => `<li>${r.replace(/(\d+) °F/g, (_, f) => temperature((Number(f) - 32) * 5 / 9))}</li>`).join('')}</ul>`;
   const properties = document.createElement('div'); properties.className = 'physical-properties';
-  properties.innerHTML = `<dl><div><dt>Model density</dt><dd>${m.density.toLocaleString()} kg/m³</dd></div><div><dt>Mass per cell</dt><dd>${(m.density / 1000).toFixed(3)} u</dd></div><div><dt>Brush temperature</dt><dd id="temperature-info">32 °F</dd></div></dl><p>1 u = the mass of one water cell.</p><div id="piece-info">Point at a solid to inspect its mass.</div>`;
+  properties.innerHTML = `<dl><div><dt>Model density</dt><dd>${show(m.density, 'Density')}</dd></div><div><dt>Mass per cell</dt><dd>${show(m.density * world.volumeM3, 'Mass')}</dd></div><div><dt>Brush temperature</dt><dd id="temperature-info"></dd></div></dl><p>Cell edge · ${show(world.cellSizeM, 'Distance')}</p><div id="piece-info">Point at a solid to inspect its mass.</div>`;
   el('material-detail').querySelector('.description')!.after(properties);
+  displayReadings(latestInspection);
 }
 function updateToolButtons() { for (const [id, active] of [['paint', !panning && !erasing], ['erase', !panning && erasing], ['pan', panning]] as const) { el(id).classList.toggle('active', active); el(id).setAttribute('aria-pressed', String(active)); } }
 function setErase(value: boolean) { erasing = value; panning = false; updateToolButtons(); }
@@ -73,6 +138,7 @@ function fullscreen() {
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) app.classList.remove('expanded'); });
 el('fullscreen').onclick = fullscreen;
 el('game').addEventListener('contextmenu', e => e.preventDefault());
+dialog.addEventListener('keydown', e => e.stopPropagation());
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') app.classList.remove('expanded');
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement) return;
@@ -101,10 +167,33 @@ async function updateStats() {
   const counts = state.counts; el('particle-count').textContent = Object.values(counts).reduce((a, b) => a + b, 0).toLocaleString();
   const events = [state.reactions.ignition && `Fuel ignited · ${state.reactions.ignition}`, state.reactions.cooling && `Lava cooled · ${state.reactions.cooling}`, state.reactions.melting && `Ice melted · ${state.reactions.melting}`, state.reactions.glass && `Glass formed · ${state.reactions.glass}`, state.reactions.dissolving && `Salt dissolved · ${state.reactions.dissolving}`, state.reactions.erosion && `Cells eroded · ${state.reactions.erosion}`, state.reactions.woodFracture && `Wood fractured · ${state.reactions.woodFracture}`, state.reactions.fracture && `Concrete fractured · ${state.reactions.fracture}`].filter(Boolean);
   el('reactions').innerHTML = events.length ? events.map(v => `<p><span class="event-dot"></span>${v}</p>`).join('') : 'Your experiments will appear here.';
-  const body = state.body;
   if (state.reactions.shattering) el('reactions').insertAdjacentHTML('beforeend', `<p><span class="event-dot"></span>Glass shattered · ${state.reactions.shattering}</p>`);
-  el('temperature-info').textContent = `${fahrenheit(state.temperature)} °F`;
-  el('piece-info').textContent = body ? `${body.material} piece · ${body.cells.toLocaleString()} cells · ${body.mass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u${body.carriedMass > .001 ? ` · carrying ${body.carriedMass.toLocaleString(undefined, { maximumFractionDigits: 2 })} u` : ''}` : 'Point at a solid to inspect its mass.';
+  displayReadings(state);
+}
+function displayReadings(state: ParticleInspection) {
+  const { body, accounting } = state;
+  if (dialog.open && accounting) {
+    const rows = {
+      'Active gravity': accounting.gravityMps2 + ' m/s²',
+      'Time': accounting.timeS.toFixed(2) + ' s',
+      'Cell volume': show(world.volumeM3, 'Volume'),
+      'Ambient': show(world.ambientK, 'Temperature'),
+      'Pressure': show(world.pressurePa, 'Pressure'),
+      'Current mass': show(accounting.massKg, 'Mass'),
+      'Net edits': show(accounting.netEditedKg, 'Mass'),
+      'Escaped gas': show(accounting.escapedKg, 'Mass'),
+      'Mass difference': show(Math.abs(accounting.massResidualKg) < 1e-9 * accounting.massKg ? 0 : accounting.massResidualKg, 'Mass'),
+      'Gravity setting change': show(accounting.gravityChangeJ, 'Energy'),
+      'Gravitational energy': show(accounting.gravitationalJ, 'Energy'),
+      'Vertical kinetic energy': show(accounting.verticalKineticJ ?? accounting.solidVerticalKineticJ, 'Energy'),
+      'Selected cell weight': show(materials[selected].density * world.volumeM3 * accounting.gravityMps2, 'Force'),
+      'Solid vertical speed': body ? show(Math.abs(body.velocity) * world.cellSizeM * TICKS_PER_SECOND, 'Speed') : '—',
+    };
+    el('measurements').innerHTML = Object.entries(rows).map(([name, value]) =>
+      `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
+  }
+  el('temperature-info').textContent = temperature(state.temperature);
+  el('piece-info').textContent = body ? `${body.material} piece · ${body.cells.toLocaleString()} cells · ${bodyMass(body.mass)}${body.carriedMass > .001 ? ` · carrying ${bodyMass(body.carriedMass)}` : ''}` : 'Point at a solid to inspect its mass.';
   if (state.strength !== null) el('piece-info').textContent += ` · Local strength ${Math.round(state.strength * 100)}%`;
 }
 class SandboxScene extends Phaser.Scene {
@@ -147,7 +236,7 @@ class SandboxScene extends Phaser.Scene {
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => { keyboardCursor = false; cursor = this.pointerCell(p); sim.moveCursor(cursor.x, cursor.y); });
     this.input.on('gameout', () => { this.lastPoint = null; this.lastPanPoint = null; });
     void sim.load('landscape').then(updateStats).catch(reportWorkerError);
-    window.render_game_to_text = () => JSON.stringify({ coordinates: `origin top-left; x right; y down; ${sim.width}×${sim.height} cells`, simulationHz: 60, massUnits: 'one water cell = 1 u', bodies: latestInspection.bodies, paused, selected: materials[selected].name, erasing, panning, brush, speed, zoom: this.viewport.zoom, viewport: this.viewport, ticks: latestInspection.ticks, counts: latestInspection.counts, reactions: latestInspection.reactions, cursor, temperature: fahrenheit(latestInspection.temperature), strength: latestInspection.strength, temperatureUnit: '°F' });
+    window.render_game_to_text = () => JSON.stringify({ coordinates: `origin top-left; x right; y down; ${sim.width}×${sim.height} cells`, simulationHz: TICKS_PER_SECOND, accounting: latestInspection.accounting, displayUnits: units, massUnits: 'one water cell = 1 u', bodies: latestInspection.bodies, paused, selected: materials[selected].name, erasing, panning, brush, speed, zoom: this.viewport.zoom, viewport: this.viewport, ticks: latestInspection.ticks, counts: latestInspection.counts, reactions: latestInspection.reactions, cursor, temperature: convert(latestInspection.temperature + CELSIUS_ZERO_K, 'Temperature', units), strength: latestInspection.strength, temperatureUnit: units.Temperature });
     window.advanceTime = async (ms: number) => { await sim.advanceTime(ms); await updateStats(); };
   }
   update(_time: number, _delta: number) {

@@ -1,3 +1,4 @@
+import type { WorldSettings } from './physical';
 export type State = 'Empty' | 'Solid' | 'Liquid' | 'Gas' | 'Powder';
 export type Transition = { output: string; counter?: string };
 export type Weakening = {
@@ -30,7 +31,7 @@ export type ReactionRule = {
   outputs: readonly { target: 'self' | 'neighbor' | 'empty-neighbor'; material: string | '$flammability' }[];
   counter?: string; stop?: boolean;
 };
-export type WorldConfig = { materials: readonly MaterialDefinition[]; reactions: readonly ReactionRule[]; counters?: readonly string[] };
+export type WorldConfig = { world?: WorldSettings; materials: readonly MaterialDefinition[]; reactions: readonly ReactionRule[]; counters?: readonly string[] };
 export type CompiledRule = Omit<ReactionRule, 'inputs' | 'outputs'> & { outputs: readonly { target: 'self' | 'neighbor' | 'empty-neighbor'; material: number }[] };
 
 /** Registry order assigns runtime IDs. Slot zero is the sole empty-space sentinel. */

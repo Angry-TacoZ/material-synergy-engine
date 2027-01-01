@@ -1,7 +1,7 @@
 import { ThermalField, THERMAL_INTERVAL } from './thermal';
 import { stressFailures, strengthFraction } from './fracture';
 import { compileConfig, type Weakening, type WorldConfig } from './config';
-const GRAVITY = .06; // Cells per simulation tick squared, identical for all masses.
+import { physicalWorld, TICKS_PER_SECOND, CELSIUS_ZERO_K } from './physical';
 const MAX_SPEED = 1.5;
 type SolidBody = {
   cells: number[]; type: number; mass: number; load: number; displacedMass: number; buoyantLoad: number; movedTick: number;
@@ -75,7 +75,29 @@ export class Simulation {
   private owners: Uint32Array;
   private nextOwners: Uint32Array;
   private seed: number;
+  private environment: ReturnType<typeof physicalWorld>;
+  get world() { return this.environment; }
+  // Configurations predating world settings retain their exact recorded replays.
+  private physicalMotion: boolean;
+  private velocityY: Float64Array;
+  private travelY: Float64Array;
+  private gravityChangeJ = 0;
+  /** Change the downward field between ticks, without an impulse or a scene reset. */
+  setGravity(gravityMps2: number) {
+    if (!Number.isFinite(gravityMps2)) throw new RangeError('Invalid gravityMps2');
+    const next = physicalWorld({ ...this.world, gravityMps2 });
+    const delta = gravityMps2 - this.world.gravityMps2;
+    if (delta) this.gravityChangeJ += this.accounting().heightMomentKgM * delta;
+    this.environment = next;
+    this.physicalMotion = true;
+  }
+  private editedMass = 0;
+  private escapedMass = 0;
   constructor(config: WorldConfig, public width = 240, public height = 144, seed = 42) {
+    this.environment = physicalWorld(config.world);
+    this.physicalMotion = config.world !== undefined;
+    this.velocityY = new Float64Array(width * height);
+    this.travelY = new Float64Array(width * height);
     this.registry = compileConfig(config); this.materials = this.registry.materials; this.reactions = this.registry.counters;
     this.#cells = new Uint8Array(width * height); this.cells = createCellReadView(this.#cells);
     this.life = new Uint16Array(this.#cells.length); this.moved = new Uint8Array(this.#cells.length); this.seed = seed;
@@ -98,7 +120,7 @@ export class Simulation {
     this.ignitionBits = new Uint32Array(Math.ceil(this.#cells.length / 32));
     this.rowWordCount = Math.ceil(width / 32);
     this.occupiedBits = new Uint32Array(height * this.rowWordCount);
-    this.thermal = new ThermalField(width, height);
+    this.thermal = new ThermalField(width, height, this.world.ambientK - CELSIUS_ZERO_K);
   }
   random() { this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0; return this.seed / 4294967296; }
   getCell(index: number) { return this.#cells[index]; }
@@ -108,12 +130,17 @@ export class Simulation {
     if (!(target instanceof Uint8Array) || target.length !== this.#cells.length) throw new RangeError(`Expected a Uint8Array of length ${this.#cells.length}`);
     Uint8Array.prototype.set.call(target, this.#cells);
   }
-  set(x: number, y: number, type: number) { if (x < 0 || y < 0 || x >= this.width || y >= this.height) return; this.change(y * this.width + x, type); }
+  set(x: number, y: number, type: number) { if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= this.width || y >= this.height) return; this.edit(y * this.width + x, type); }
   /** Fills the world through the normal indexed mutation path. */
   fill(type: number) {
     if (!this.materials[type]) throw new Error(`Unknown material ID: ${type}`);
     if (type === 0) { this.clear(); return; }
-    for (let i = 0; i < this.#cells.length; i++) this.change(i, type);
+    for (let i = 0; i < this.#cells.length; i++) this.edit(i, type);
+  }
+  private edit(i: number, type: number) {
+    const previous = this.cellMass(i);
+    this.change(i, type);
+    this.editedMass += this.cellMass(i) - previous;
   }
   private change(i: number, type: number) {
     const material = this.materials[type];
@@ -121,12 +148,13 @@ export class Simulation {
     if (this.materials[this.#cells[i]].state === 'Solid' || material.state === 'Solid') this.solidRevision++;
     this.revision++; this.#cells[i] = type; this.updateIgnitionMembership(i); this.updateOccupied(i); this.temperature[i] = material.thermal.initialTemperature;
     this.fuel[i] = material.combustion?.fuelLoad ?? 0; this.burning[i] = 0; this.emissionSource[i] = 0;
+    this.velocityY[i] = this.travelY[i] = 0;
     this.fusionHeat[i] = 0; this.ignitionExposure[i] = 0; if (material.thermal.source) this.thermal.wake();
     this.surfaceUV[i] = (Math.floor(i / this.width) << 16) | (i % this.width);
     this.life[i] = material.lifetime ? material.lifetime.min + Math.floor(this.random() * material.lifetime.range) : 0;
     this.moved[i] = 1;
   }
-  clear() { this.solidRevision++; this.revision++; this.#cells.fill(0); this.life.fill(0); this.surfaceUV.fill(0); this.temperature.fill(0); this.nextTemperature.fill(0); this.fusionHeat.fill(0); this.fuel.fill(0); this.burning.fill(0); this.emissionSource.fill(0); this.ignitionExposure.fill(0); this.ignitionBits.fill(0); this.occupiedBits.fill(0); this.thermal.clear(); this.pendingShatter.clear(); this.owners.fill(0); this.nextOwners.fill(0); this.solidGroups = []; this.combustionMassDirty = false; this.ticks = 0; for (const k of Object.keys(this.reactions) as (keyof typeof this.reactions)[]) this.reactions[k] = 0; }
+  clear() { this.gravityChangeJ = 0; this.velocityY.fill(0); this.travelY.fill(0); this.editedMass = this.escapedMass = 0; this.solidRevision++; this.revision++; this.#cells.fill(0); this.life.fill(0); this.surfaceUV.fill(0); this.temperature.fill(0); this.nextTemperature.fill(0); this.fusionHeat.fill(0); this.fuel.fill(0); this.burning.fill(0); this.emissionSource.fill(0); this.ignitionExposure.fill(0); this.ignitionBits.fill(0); this.occupiedBits.fill(0); this.thermal.clear(); this.pendingShatter.clear(); this.owners.fill(0); this.nextOwners.fill(0); this.solidGroups = []; this.combustionMassDirty = false; this.ticks = 0; for (const k of Object.keys(this.reactions) as (keyof typeof this.reactions)[]) this.reactions[k] = 0; }
   paint(x: number, y: number, radius: number, type: number) { for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) if (dx * dx + dy * dy <= radius * radius) { const px = x + dx, py = y + dy; if (px >= 0 && py >= 0 && px < this.width && py < this.height && (type === 0 || this.#cells[py * this.width + px] === 0)) this.set(px, py, type); } }
   private updateIgnitionMembership(i: number) {
     const word = i >>> 5, bit = 1 << (i & 31);
@@ -138,7 +166,11 @@ export class Simulation {
     if (this.#cells[i]) this.occupiedBits[word] |= bit;
     else this.occupiedBits[word] &= ~bit;
   }
-  private swap(a: number, b: number) { [this.#cells[a], this.#cells[b]] = [this.#cells[b], this.#cells[a]]; [this.life[a], this.life[b]] = [this.life[b], this.life[a]]; const uv = this.surfaceUV[a]; this.surfaceUV[a] = this.surfaceUV[b]; this.surfaceUV[b] = uv; const temp = this.temperature[a]; this.temperature[a] = this.temperature[b]; this.temperature[b] = temp; const fusion = this.fusionHeat[a]; this.fusionHeat[a] = this.fusionHeat[b]; this.fusionHeat[b] = fusion; const exposure = this.ignitionExposure[a]; this.ignitionExposure[a] = this.ignitionExposure[b]; this.ignitionExposure[b] = exposure; const fuel = this.fuel[a]; this.fuel[a] = this.fuel[b]; this.fuel[b] = fuel; const burning = this.burning[a]; this.burning[a] = this.burning[b]; this.burning[b] = burning; const source = this.emissionSource[a]; this.emissionSource[a] = this.emissionSource[b]; this.emissionSource[b] = source; this.updateIgnitionMembership(a); this.updateIgnitionMembership(b); this.updateOccupied(a); this.updateOccupied(b); this.moved[a] = this.moved[b] = 1; }
+  private swap(a: number, b: number) {
+    const v = this.velocityY[a], d = this.travelY[a];
+    this.velocityY[a] = this.velocityY[b]; this.velocityY[b] = v;
+    this.travelY[a] = this.travelY[b]; this.travelY[b] = d;
+    [this.#cells[a], this.#cells[b]] = [this.#cells[b], this.#cells[a]]; [this.life[a], this.life[b]] = [this.life[b], this.life[a]]; const uv = this.surfaceUV[a]; this.surfaceUV[a] = this.surfaceUV[b]; this.surfaceUV[b] = uv; const temp = this.temperature[a]; this.temperature[a] = this.temperature[b]; this.temperature[b] = temp; const fusion = this.fusionHeat[a]; this.fusionHeat[a] = this.fusionHeat[b]; this.fusionHeat[b] = fusion; const exposure = this.ignitionExposure[a]; this.ignitionExposure[a] = this.ignitionExposure[b]; this.ignitionExposure[b] = exposure; const fuel = this.fuel[a]; this.fuel[a] = this.fuel[b]; this.fuel[b] = fuel; const burning = this.burning[a]; this.burning[a] = this.burning[b]; this.burning[b] = burning; const source = this.emissionSource[a]; this.emissionSource[a] = this.emissionSource[b]; this.emissionSource[b] = source; this.updateIgnitionMembership(a); this.updateIgnitionMembership(b); this.updateOccupied(a); this.updateOccupied(b); this.moved[a] = this.moved[b] = 1; }
   private adjacent(i: number) {
     const x = i % this.width;
     return [x > 0 ? i - 1 : -1, x < this.width - 1 ? i + 1 : -1, i >= this.width ? i - this.width : -1, i + this.width < this.#cells.length ? i + this.width : -1].filter(n => n >= 0);
@@ -146,6 +178,49 @@ export class Simulation {
   cellMass(i: number) {
     const m = this.materials[this.#cells[i]], burn = m.combustion;
     return m.density / 1000 * (burn ? burn.remainingMass + (1 - burn.remainingMass) * Math.min(1, this.fuel[i] / Math.fround(burn.fuelLoad)) : 1);
+  }
+  temperatureKAt(x: number, y: number) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= this.width || y >= this.height)
+      throw new RangeError('Temperature coordinate outside grid');
+    return this.temperatureAt(x, y) + CELSIUS_ZERO_K;
+  }
+  /** On-demand scan. No inferred velocities for materials without a momentum model. */
+  accounting() {
+    this.groupSolids();
+    const kgPerUnit = 1000 * this.world.volumeM3;
+    let mass = 0, heightMoment = 0, thermalUnits = 0;
+    let looseMomentum = 0, looseKinetic = 0;
+    for (let i = 0; i < this.#cells.length; i++) {
+      const type = this.#cells[i];
+      if (!type) continue;
+      const m = this.cellMass(i);
+      mass += m;
+      const velocity = this.velocityY[i] * this.world.cellSizeM * TICKS_PER_SECOND;
+      looseMomentum += m * kgPerUnit * velocity;
+      looseKinetic += .5 * m * kgPerUnit * velocity * velocity;
+      heightMoment += m * (this.height - Math.floor(i / this.width) - .5);
+      thermalUnits += this.temperature[i] * this.materials[type].thermal.capacity + this.fusionHeat[i];
+    }
+    let solidMomentumYKgMps = 0, solidVerticalKineticJ = 0;
+    for (const body of this.solidGroups) {
+      const kg = this.bodyMass(body.cells, body.type) * kgPerUnit;
+      const velocity = body.velocity * this.world.cellSizeM * TICKS_PER_SECOND;
+      solidMomentumYKgMps += kg * velocity;
+      solidVerticalKineticJ += .5 * kg * velocity * velocity;
+    }
+    const heightMomentKgM = heightMoment * kgPerUnit * this.world.cellSizeM;
+    return {
+      heightMomentKgM, gravityChangeJ: this.gravityChangeJ,
+      gravityMps2: this.world.gravityMps2,
+      momentumYKgMps: this.physicalMotion ? solidMomentumYKgMps + looseMomentum : null,
+      verticalKineticJ: this.physicalMotion ? solidVerticalKineticJ + looseKinetic : null,
+      timeS: this.ticks / TICKS_PER_SECOND, massKg: mass * kgPerUnit,
+      netEditedKg: this.editedMass * kgPerUnit, escapedKg: this.escapedMass * kgPerUnit,
+      massResidualKg: (mass - this.editedMass + this.escapedMass) * kgPerUnit,
+      gravitationalJ: heightMomentKgM * this.world.gravityMps2,
+      solidMomentumYKgMps, solidVerticalKineticJ, thermalUnits,
+      thermalJ: this.world.joulesPerHeatUnit === undefined ? null : thermalUnits * this.world.joulesPerHeatUnit,
+    };
   }
   private bodyMass(cells: number[], type: number) {
     const mass = this.materials[type].density / 1000;
@@ -350,13 +425,25 @@ export class Simulation {
       const body = this.solidGroups[g];
       if (this.pendingShatter.has(body)) continue;
       if (body.movedTick === this.ticks) continue;
-      const acceleration = GRAVITY * (1 - body.buoyantLoad / body.load);
+      const acceleration = this.world.gravityPerTick * (1 - body.buoyantLoad / body.load);
+      // A supported body cannot accumulate a free-fall impact while at rest.
+      if (this.physicalMotion && acceleration > 0 && body.velocity === 0 && body.bottom.some(i => {
+        const n = i + this.width;
+        if (n >= this.#cells.length) return true;
+        const support = this.owners[n] - 1;
+        return support >= 0 && support !== g && this.solidGroups[support].velocity === 0;
+      })) {
+        body.travel = 0;
+        continue;
+      }
+      const previousVelocity = body.velocity;
       body.velocity += acceleration;
       if (body.displacedMass > 0) body.velocity *= .86; // Fluid drag, independent of total size.
-      body.velocity = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, body.velocity));
-      if (Math.abs(acceleration) < GRAVITY * .025 && Math.abs(body.velocity) < .04) { body.velocity = 0; body.travel = 0; }
-      body.travel += body.velocity;
-      let steps = Math.min(2, Math.floor(Math.abs(body.travel))), direction = Math.sign(body.travel);
+      if (!this.physicalMotion) body.velocity = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, body.velocity));
+      if (Math.abs(acceleration) < this.world.gravityPerTick * .025 && Math.abs(body.velocity) < .04) { body.velocity = 0; body.travel = 0; }
+      // Mean velocity integrates constant acceleration over one fixed tick.
+      body.travel += this.physicalMotion ? (previousVelocity + body.velocity) / 2 : body.velocity;
+      let steps = Math.min(this.physicalMotion ? this.height : 2, Math.floor(Math.abs(body.travel))), direction = Math.sign(body.travel);
       while (steps-- > 0) {
         body.collisionVelocity = undefined;
         if (!this.moveBody(g, direction)) { body.velocity = body.collisionVelocity ?? 0; body.travel = 0; break; }
@@ -401,14 +488,14 @@ export class Simulation {
     let pivotX = cx, pivotY = cy, torque = 0;
     if (left !== Infinity) {
       // Tip only when the centre of mass lies beyond the supporting footprint.
-      if (cx > right + .5) { pivotX = right + .5; pivotY = supportY; torque = body.load * GRAVITY * (cx - pivotX); }
-      else if (cx < left - .5) { pivotX = left - .5; pivotY = supportY; torque = body.load * GRAVITY * (cx - pivotX); }
+      if (cx > right + .5) { pivotX = right + .5; pivotY = supportY; torque = body.load * this.world.gravityPerTick * (cx - pivotX); }
+      else if (cx < left - .5) { pivotX = left - .5; pivotY = supportY; torque = body.load * this.world.gravityPerTick * (cx - pivotX); }
       else { body.angularVelocity *= .6; }
     } else if (body.displacedMass > 0) {
-      torque = -body.displacedMass * GRAVITY * (body.buoyancyX - cx);
+      torque = -body.displacedMass * this.world.gravityPerTick * (body.buoyancyX - cx);
       // An exactly upright slender floating shape is an unstable equilibrium.
       // Give it one tiny perturbation so finite-grid symmetry does not pin it.
-      if (!body.tilted && maxY - minY > (maxX - minX + 1) * 1.5 && cy < body.buoyancyY - 1) {
+      if (this.world.gravityMps2 > 0 && !body.tilted && maxY - minY > (maxX - minX + 1) * 1.5 && cy < body.buoyancyY - 1) {
         body.angularVelocity += .002; body.tilted = true;
       }
     }
@@ -436,11 +523,11 @@ export class Simulation {
       if (target < 0 || Math.abs(target % this.width - x) > 2 || Math.abs(Math.floor(target / this.width) - y) > 2) { body.angularVelocity = 0; return; }
       reserved.add(target); candidates.push({ x, y, cell: target, old: point.cell });
     }
-    const record = (i: number) => ({ type: this.#cells[i], life: this.life[i], uv: this.surfaceUV[i], temp: this.temperature[i], fusion: this.fusionHeat[i], exposure: this.ignitionExposure[i], fuel: this.fuel[i], burning: this.burning[i], source: this.emissionSource[i] });
+    const record = (i: number) => ({ type: this.#cells[i], life: this.life[i], uv: this.surfaceUV[i], vy: this.velocityY[i], dy: this.travelY[i], temp: this.temperature[i], fusion: this.fusionHeat[i], exposure: this.ignitionExposure[i], fuel: this.fuel[i], burning: this.burning[i], source: this.emissionSource[i] });
     const matter = candidates.map(p => record(p.old));
     const displaced = candidates.filter(p => this.owners[p.cell] !== id + 1).map(p => record(p.cell));
     const vacated = body.cells.filter(i => !reserved.has(i));
-    const put = (i: number, r: ReturnType<typeof record>) => { this.#cells[i] = r.type; this.updateIgnitionMembership(i); this.updateOccupied(i); this.life[i] = r.life; this.surfaceUV[i] = r.uv; this.temperature[i] = r.temp; this.fusionHeat[i] = r.fusion; this.ignitionExposure[i] = r.exposure; this.fuel[i] = r.fuel; this.burning[i] = r.burning; this.emissionSource[i] = r.source; this.moved[i] = 1; };
+    const put = (i: number, r: ReturnType<typeof record>) => { this.#cells[i] = r.type; this.updateIgnitionMembership(i); this.updateOccupied(i); this.life[i] = r.life; this.surfaceUV[i] = r.uv; this.velocityY[i] = r.vy; this.travelY[i] = r.dy; this.temperature[i] = r.temp; this.fusionHeat[i] = r.fusion; this.ignitionExposure[i] = r.exposure; this.fuel[i] = r.fuel; this.burning[i] = r.burning; this.emissionSource[i] = r.source; this.moved[i] = 1; };
     for (const i of body.cells) this.owners[i] = 0;
     for (let q = 0; q < vacated.length; q++) put(vacated[q], displaced[q]);
     for (let q = 0; q < candidates.length; q++) { put(candidates[q].cell, matter[q]); this.owners[candidates[q].cell] = id + 1; }
@@ -599,7 +686,7 @@ export class Simulation {
         const n = i + this.width;
         return n >= this.#cells.length || (this.owners[n] && this.owners[n] !== id + 1) || (n < this.#cells.length && this.materials[this.#cells[n]].state === 'Powder');
       });
-      const key = `${body.load}:${body.angle}:${body.cells[0]}:${supports.join(',')}`;
+      const key = `${this.world.gravityMps2}:${body.load}:${body.angle}:${body.cells[0]}:${supports.join(',')}`;
       const curve = failure.weakening;
       const fullFuel = Math.fround(material.combustion?.fuelLoad ?? 1);
       // A fixed load can fail as a single cell heats up. Only cache the unweakened state.
@@ -611,7 +698,7 @@ export class Simulation {
         this.cellStrength(i, curve, fullFuel) : undefined;
       // Spread the current load (including cargo) across the remaining section.
       const unitMass = curve ? body.load / body.cells.length : material.density / 1000 * (body.load / body.mass);
-      const failures = stressFailures(body.cells, this.width, supports, unitMass, failure, GRAVITY, localStrength);
+      const failures = stressFailures(body.cells, this.width, supports, unitMass, failure, this.world.gravityPerTick, localStrength);
       for (const i of failures) {
         const temp = this.temperature[i], fuel = this.fuel[i], burning = this.burning[i];
         const exposure = this.ignitionExposure[i];
@@ -627,6 +714,59 @@ export class Simulation {
         this.count(failure.counter);
       }
     }
+  }
+  private moveParticle(i: number, type: number, x: number, y: number) {
+    const { state, density, motion } = this.materials[type];
+    const gas = state === 'Gas';
+    const above = state === 'Powder' && y ? this.fluidDensity(i - this.width) * 1000 : 0;
+    let direction: number, steps = 1;
+    if (this.physicalMotion) {
+      // Relative weight of a particle in the surrounding medium. The existing
+      // grid represents background air implicitly, without a pressure solver.
+      const medium = gas ? this.world.airDensityKgM3 : state === 'Powder' ? above : 0;
+      const acceleration = this.world.gravityPerTick * (1 - medium / density);
+      this.travelY[i] += this.velocityY[i] + acceleration / 2;
+      this.velocityY[i] += acceleration;
+      direction = Math.sign(this.travelY[i]);
+      steps = Math.min(this.height + 1, Math.floor(Math.abs(this.travelY[i])));
+      if (!steps) return;
+    } else {
+      direction = gas || (state === 'Powder' && above > density) ? -1 : 1;
+    }
+    let side = this.random() < .5 ? -1 : 1;
+    if (gas && !y && direction < 0) { this.escape(i); return; }
+    if (motion?.pauseChance !== undefined && this.random() < motion.pauseChance) return;
+    if (motion?.stepEvery && this.ticks % motion.stepEvery) return;
+    while (steps-- > 0) {
+      const ny = y + direction;
+      if (gas && ny < 0) { this.escape(i); return; }
+      const diagonal = motion?.diagonalFirstChance !== undefined && this.random() < motion.diagonalFirstChance;
+      let dest = -1;
+      if (ny >= 0 && ny < this.height) {
+        for (const dx of diagonal ? [side, 0, -side] : [0, side, -side]) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= this.width) continue;
+          const n = ny * this.width + nx, other = this.materials[this.#cells[n]];
+          if (!this.#cells[n] || ((other.state === 'Liquid' || other.state === 'Gas') &&
+              direction * (density - other.density) > 0)) { dest = n; break; }
+        }
+      }
+      if (dest < 0) {
+        this.velocityY[i] = this.travelY[i] = 0;
+        if (state === 'Liquid' || gas) for (const dx of [side, -side]) {
+          if (x + dx >= 0 && x + dx < this.width && !this.#cells[i + dx]) { this.swap(i, i + dx); break; }
+        }
+        return;
+      }
+      if (this.physicalMotion) this.travelY[i] -= direction;
+      this.swap(i, dest);
+      i = dest; x = i % this.width; y = ny;
+      if (steps) side = this.random() < .5 ? -1 : 1;
+    }
+  }
+  private escape(i: number) {
+    this.escapedMass += this.cellMass(i);
+    this.change(i, 0);
   }
   step() {
     this.ticks++; this.moved.fill(0);
@@ -674,26 +814,7 @@ export class Simulation {
       }
       const state = this.materials[t].state;
       if (state === 'Solid') continue;
-      const gas = state === 'Gas';
-      const buoyantPowder = state === 'Powder' && y > 0 && this.fluidDensity(i - this.width) > this.materials[t].density / 1000;
-      const direction = gas || buoyantPowder ? -1 : 1, ny = y + direction, side = this.random() < .5 ? -1 : 1;
-      if (gas && y === 0) { this.change(i, 0); continue; }
-      // Vapor does not rise in lockstep: pauses and sideways drift break up rows.
-      const motion = this.materials[t].motion;
-      if (motion?.pauseChance !== undefined && this.random() < motion.pauseChance) continue;
-      if (motion?.stepEvery && this.ticks % motion.stepEvery) continue;
-      const canMove = (n: number) => {
-        const other = this.#cells[n];
-        if (!other) return true;
-        const otherState = this.materials[other].state;
-        if (otherState !== 'Liquid' && otherState !== 'Gas') return false;
-        return direction > 0 ? this.materials[t].density > this.materials[other].density : this.materials[t].density < this.materials[other].density;
-      };
-      let dest = -1;
-      const upwardChoices = motion?.diagonalFirstChance !== undefined && this.random() < motion.diagonalFirstChance ? [side, 0, -side] : [0, side, -side];
-      if (ny >= 0 && ny < this.height) for (const dx of upwardChoices) { const nx = x + dx; if (nx >= 0 && nx < this.width && canMove(ny * this.width + nx)) { dest = ny * this.width + nx; break; } }
-      if (dest < 0 && (state === 'Liquid' || gas)) for (const dx of [side, -side]) { const nx = x + dx; if (nx >= 0 && nx < this.width && !this.#cells[y * this.width + nx]) { dest = y * this.width + nx; break; } }
-      if (dest >= 0) this.swap(i, dest);
+      this.moveParticle(i, t, x, y);
       }
     }
     this.solidGravity();
