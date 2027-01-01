@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Simulation as Engine, type MaterialDefinition, type WorldConfig } from '../src/engine/index.ts';
+import { THERMAL_INTERVAL } from '../src/engine/thermal.ts';
 import { Simulation, M, labConfig } from '../src/simulation.ts';
 
 const step = (s: Engine, ticks: number) => { for (let t = 0; t < ticks; t++) s.step(); };
@@ -206,4 +207,25 @@ test('a loaded support transfers pending fusion heat into fractured rubble', () 
   assert.ok(s.counts().Rubble > 0);
   for (let i = 0; i < s.temperature.length; i++) if (s.getCell(i) === M.Rubble)
     assert.equal(s.temperature[i] * c.materials[M.Rubble].thermal.capacity, 50);
+});
+
+test('stock glass carries its remaining heat into lower-capacity shards on impact', () => {
+  const s = new Simulation(1, 40);
+  s.set(0, 0, M.Glass);
+  s.set(0, 39, M.Concrete);
+  s.addHeat(0, 0, 200);
+  const energy = () => s.temperature.reduce((sum, temp, i) =>
+    sum + temp * labConfig.materials[s.getCell(i)].thermal.capacity, 0);
+
+  // Allow air cooling during the fall. Isolate impact between thermal updates.
+  let before = 0;
+  while (!s.reactions.shattering && s.ticks < 100) {
+    before = energy();
+    s.step();
+  }
+  assert.equal(s.reactions.shattering, 1);
+  assert.equal(s.getCell(38), M.Shards);
+  assert.notEqual(s.ticks % THERMAL_INTERVAL, 0);
+  assert.ok(before > 0 && before < 200);
+  assert.equal(energy(), before);
 });

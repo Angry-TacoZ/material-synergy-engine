@@ -527,18 +527,16 @@ export class Simulation {
   latentEnergyAt(x: number, y: number) {
     return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < this.width && y >= 0 && y < this.height ? this.fusionHeat[y * this.width + x] : 0;
   }
-  // A phase participant carries its sensible and pending latent heat into debris
-  // or reaction products. Painting, deletion and fixed sources reset the cell.
-  private transform(i: number, output: number, keepTemperature = false) {
+  // Debris and burnout residue keep energy even when the donor has no phase
+  // boundary. Other replacements carry heat only for phase participants.
+  private transform(i: number, output: number, carryHeat = false) {
     const type = this.#cells[i], { up, down } = this.registry.phases[type];
-    const temp = this.temperature[i];
-    const energy = temp * this.materials[type].thermal.capacity + this.fusionHeat[i];
+    const donor = this.materials[type].thermal;
+    const energy = this.temperature[i] * donor.capacity + this.fusionHeat[i];
     this.change(i, output);
     const thermal = this.materials[output].thermal;
-    if (output && !thermal.source && (up || down || this.materials[type].thermal.phaseChange))
+    if (output && !thermal.source && (carryHeat || up || down || donor.phaseChange))
       this.resolvePhase(i, energy / thermal.capacity);
-    else if (keepTemperature && output && !thermal.source)
-      this.temperature[i] = temp;
   }
   // Positive progress melts/boils, negative progress freezes/condenses.
   // Opposite heat flow repays partial progress before temperature can move.
